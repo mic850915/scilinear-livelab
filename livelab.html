@@ -32,7 +32,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 .note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 .err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 </style></head><body>
-<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.4</p></header>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.5</p></header>
 <main>
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
@@ -1264,7 +1264,7 @@ function newRun(pkg){
     (st.fields||[]).forEach(function(f){fieldUnits[f.fieldId]=f.unit||"";});
   });
   return {format:"DCWL",packageType:"run",formatVersion:pkg.formatVersion||3,
-    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.4",
+    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.5",
     protocolId:pkg.protocolId,runId:pkg.runId,experimentId:pkg.experimentId,
     experimentCode:pkg.experimentCode||"",title:pkg.title||"",
     sample:pkg.sample||"",fieldUnits:fieldUnits,
@@ -1454,7 +1454,7 @@ function render(){
       +"</div></div>";
   });
   html+='<div class="card"><h2>完成並匯出</h2>'
-    +'<p class="sub">匯出 .run.dcwl 傳回主系統匯入對帳（理論 vs 實際偏差、計時、異常、照片）。</p>'
+    +'<p class="sub">匯出 .run.dcwl 傳回主系統匯入對帳（理論 vs 實際偏差、計時、異常、照片）。若手機把檔名存成 .run.dcwl.json，不用改名，匯入時主系統仍可辨識。</p>'
     +'<button class="btn" id="exportRun">匯出 .run.dcwl</button>'
     +'<button class="btn ghost" id="clearTask">清除本機任務</button></div>';
   box.innerHTML=html;
@@ -1489,7 +1489,7 @@ function bind(){
   });
   document.querySelector("#exportRun").addEventListener("click",function(){
     exportDraftRun(state).then(function(){
-      showImportMsg('<div class="note">.run.dcwl 已匯出，草稿標記為已匯出（仍保留在本機，可由草稿清單刪除）。</div>');
+      showImportMsg('<div class="note">.run.dcwl 已匯出，草稿標記為已匯出（仍保留在本機，可由草稿清單刪除）。若檔名變成 .run.dcwl.json，匯入時主系統仍可辨識，不用改名。</div>');
     }).catch(function(e){alert("匯出失敗："+e.message);});
   });
   document.querySelector("#clearTask").addEventListener("click",function(){
@@ -1559,7 +1559,8 @@ async function exportDraftRun(draft){
   delete out.contentHash;delete out.contentHashAlgo;
   out.contentHash=await llSha256Hex(llCanonical(out));
   out.contentHashAlgo="SHA-256";
-  var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
+  /* v3.7.5：用 octet-stream，避免 iOS Safari 把 .dcwl 當未知副檔名自動補 .json */
+  var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/octet-stream"});
   var a=document.createElement("a");
   a.href=URL.createObjectURL(blob);
   a.download="LiveLab-"+String(out.title||"run").replace(/[\\/:*?"<>|\s]+/g,"-").slice(0,40)
@@ -1598,7 +1599,7 @@ document.querySelector("#draftList").addEventListener("click",function(ev){
   }else if(exp){
     var d=store.drafts[exp.dataset.draftExport];
     exportDraftRun(d).then(function(){
-      showImportMsg('<div class="note">草稿 .run.dcwl 已匯出。</div>');
+      showImportMsg('<div class="note">草稿 .run.dcwl 已匯出。若檔名變成 .run.dcwl.json，匯入時主系統仍可辨識，不用改名。</div>');
     }).catch(function(e){
       showImportMsg('<div class="err">匯出失敗：'+esc(e.message)+"</div>");});
   }else if(del){
