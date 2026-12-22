@@ -32,7 +32,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 .note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 .err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 </style></head><body>
-<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.6</p></header>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.7</p></header>
 <main>
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
@@ -68,6 +68,13 @@ function llNormalizeField(f,j){
       ?f.tolerancePct:null,
     required:!!f.required};
 }
+function llNormalizeSubChecks(list){
+  return (Array.isArray(list)?list:[]).map(function(sc,j){
+    if(typeof sc==="string")sc={label:sc};
+    sc=sc||{};
+    return {id:llStr(sc.id)||("c"+(j+1)),label:llStr(sc.label),done:!!sc.done};
+  }).filter(function(sc){return sc.label;});
+}
 function llNormalizeStepLive(c){
   c=c||{};
   var fields=(Array.isArray(c.liveFields)?c.liveFields:[]).map(llNormalizeField)
@@ -76,8 +83,55 @@ function llNormalizeStepLive(c){
   var plannedSec=(typeof t.plannedSec==="number"&&t.plannedSec>0)
     ?Math.round(t.plannedSec):0;
   /* R8：只有明示勾選計時且時長>0 才啟用；關閉/零秒不得被推算啟用 */
-  return {liveFields:fields,
+  return {liveFields:fields,subChecks:llNormalizeSubChecks(c.subChecks),
+    note:llStr(c.note),
     liveTimer:{enabled:!!t.enabled&&plannedSec>0,plannedSec:plannedSec}};
+}
+/* v3.7.7 統一 Protocol 模版：所有實驗同一結構（步驟標題/說明/子勾選/
+   LiveLab 欄位/計時），模板只差預填內容。舊版 exp.steps 全文遷移進
+   各步驟 note，不遺失；exp.steps 改為由步驟產生的相容文字。 */
+function llParseStepsText(text){
+  return llStr(text).split(/\n+/).map(function(line){
+    return line.replace(/^\s*\d+[.、)]\s*/,"").trim();
+  }).filter(Boolean);
+}
+function llMigrateUnifiedProtocol(exp){
+  if(!exp||exp.protocolUnified)return exp;
+  var lines=llParseStepsText(exp.steps);
+  var list=exp.checklist||[];
+  if(lines.length&&list.length){
+    list.forEach(function(c,i){
+      if(c.note)return;
+      if(i<lines.length&&lines[i]!==llStr(c.text))c.note=lines[i];
+    });
+    if(lines.length>list.length){
+      var extra=lines.slice(list.length).join("\n");
+      var last=list[list.length-1];
+      last.note=(last.note?last.note+"\n":"")+extra;
+    }
+  }else if(lines.length&&!list.length){
+    exp.checklist=lines.map(function(line,i){
+      return {id:i+1,text:line,note:"",done:false,subChecks:[],
+        liveFields:[],liveTimer:{enabled:false,plannedSec:0}};});
+  }
+  exp.protocolUnified=true;
+  llSyncStepsText(exp);
+  return exp;
+}
+function llSyncStepsText(exp){
+  if(!exp)return "";
+  exp.steps=(exp.checklist||[]).map(function(c,i){
+    return (i+1)+". "+llStr(c.text)+(c.note?"\n   "+llStr(c.note):"");
+  }).join("\n");
+  return exp.steps;
+}
+function llHmsToSec(h,m,s){
+  var n=function(v){var x=parseFloat(v);return isFinite(x)&&x>0?Math.floor(x):0;};
+  return n(h)*3600+n(m)*60+n(s);
+}
+function llSecToHms(sec){
+  sec=Math.max(0,Math.round(sec||0));
+  return {h:Math.floor(sec/3600),m:Math.floor(sec%3600/60),s:sec%60};
 }
 /* 依步驟文字合理帶入預設欄位（模板建立/輸出時建議，使用者可改） */
 function llSuggestFields(text){
@@ -141,7 +195,7 @@ function llFmtDuration(sec){
   sec=Math.max(0,Math.round(sec||0));
   var h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;
   var p=function(n){return String(n).padStart(2,"0");};
-  return (h?h+":":"")+p(m)+":"+p(s);
+  return p(h)+":"+p(m)+":"+p(s);
 }
 /* protocol 套件組裝（簽章/雜湊由呼叫端補，純函數方便測試） */
 function llBuildProtocol(exp,opts){
@@ -153,6 +207,10 @@ function llBuildProtocol(exp,opts){
        介面提示，不得在此啟用計時器 */
     var planned=live.liveTimer.plannedSec;
     return {stepId:"s"+(c.id!=null?c.id:i+1),order:i+1,text:llStr(c.text),
+      note:live.note,
+      subChecks:live.subChecks.map(function(sc,j){
+        return {subId:"s"+(c.id!=null?c.id:i+1)+"-"+(sc.id||("c"+(j+1))),
+          label:sc.label};}),
       fields:fields.map(function(f,j){var nf=llNormalizeField(f,j);
         nf.fieldId="s"+(c.id!=null?c.id:i+1)+"-"+nf.id;return nf;}),
       timer:{enabled:!!(live.liveTimer.enabled&&planned>0),plannedSec:planned}};
@@ -183,6 +241,13 @@ function llValidateProtocol(pkg){
     if(!st||!st.stepId)return "protocol 步驟缺少 stepId";
     if(stepIds[st.stepId])return "protocol 步驟 ID 重複："+st.stepId;
     stepIds[st.stepId]=true;
+    var subIds={};
+    for(var k=0;k<(st.subChecks||[]).length;k++){
+      var sc=st.subChecks[k];
+      if(!sc||!sc.subId)return "protocol 子勾選缺少 subId";
+      if(subIds[sc.subId])return "protocol 子勾選 ID 重複："+sc.subId;
+      subIds[sc.subId]=true;
+    }
     var fields=st.fields||[];
     for(var j=0;j<fields.length;j++){
       if(!fields[j]||!fields[j].fieldId)return "protocol 欄位缺少 fieldId";
@@ -202,12 +267,20 @@ function llValidateRun(pkg){
 }
 /* 對帳：protocol 理論值 vs run 實際值，逐欄位回傳列 + 彙總 */
 function llReconcile(protocol,run){
-  var rows=[],over=0,filled=0,totalFields=0,anomalies=0,timers=[];
+  var rows=[],over=0,filled=0,totalFields=0,anomalies=0,timers=[],subRows=[];
+  var subDoneCount=0,subTotal=0;
   var runSteps={};
   (run.steps||[]).forEach(function(rs){runSteps[rs.stepId]=rs;});
   (protocol.checklist||[]).forEach(function(st){
-    var rs=runSteps[st.stepId]||{values:{},anomaly:"",done:false,timerEvents:[]};
+    var rs=runSteps[st.stepId]||{values:{},anomaly:"",done:false,timerEvents:[],subDone:{}};
     if(rs.anomaly)anomalies++;
+    (st.subChecks||[]).forEach(function(sc){
+      subTotal++;
+      var sd=!!(rs.subDone&&rs.subDone[sc.subId]);
+      if(sd)subDoneCount++;
+      subRows.push({stepId:st.stepId,stepText:st.text,subId:sc.subId,
+        label:sc.label,done:sd});
+    });
     (st.fields||[]).forEach(function(f){
       totalFields++;
       var actual=rs.values?rs.values[f.fieldId]:"";
@@ -228,7 +301,9 @@ function llReconcile(protocol,run){
     }
   });
   var doneSteps=(run.steps||[]).filter(function(s){return s.done;}).length;
-  return {rows:rows,timers:timers,overCount:over,filledCount:filled,
+  return {rows:rows,timers:timers,subRows:subRows,
+    subDoneCount:subDoneCount,subTotal:subTotal,
+    overCount:over,filledCount:filled,
     totalFields:totalFields,anomalyCount:anomalies,
     doneSteps:doneSteps,totalSteps:(protocol.checklist||[]).length};
 }
@@ -467,6 +542,12 @@ function llCheckRunAlignment(protocol,run){
       if(!fieldIds[fid])
         errors.push("run 步驟 "+rs.stepId+" 有 protocol 不存在的欄位 ID："+fid);
     });
+    var subIds2={};
+    (st.subChecks||[]).forEach(function(sc){subIds2[sc.subId]=true;});
+    Object.keys(rs.subDone||{}).forEach(function(sid){
+      if(!subIds2[sid])
+        errors.push("run 步驟 "+rs.stepId+" 有 protocol 不存在的子勾選 ID："+sid);
+    });
     if((rs.timerEvents||[]).length
         &&!(st.timer&&st.timer.enabled&&st.timer.plannedSec>0))
       errors.push("run 步驟 "+rs.stepId+" 有計時事件，但 protocol 該步驟未啟用計時");
@@ -531,7 +612,8 @@ function llFindLiveActualLeaks(node,path,out){
         var hasSteps=Array.isArray(run.steps)&&run.steps.some(function(s){
           return s&&((s.values&&Object.keys(s.values).some(function(fid){
               return s.values[fid]!=null&&String(s.values[fid])!=="";}))
-            ||s.anomaly||(s.timerEvents||[]).length);});
+            ||s.anomaly||(s.timerEvents||[]).length
+            ||Object.keys(s.subDone||{}).some(function(k){return s.subDone[k];}));});
         if(hasSteps)out.push(path+".liveRuns["+i+"].steps（實測值）");
         if(run.photos&&run.photos.length)
           out.push(path+".liveRuns["+i+"].photos");
@@ -551,6 +633,7 @@ function llRunHasContent(run){
   if((run.photos||[]).length)return true;
   return (run.steps||[]).some(function(s){
     return s&&(s.done||s.anomaly||(s.timerEvents||[]).length
+      ||Object.keys(s.subDone||{}).some(function(k){return s.subDone[k];})
       ||Object.keys(s.values||{}).some(function(fid){
         return s.values[fid]!=null&&String(s.values[fid])!=="";}));
   });
@@ -1048,10 +1131,21 @@ function llExpandField(c,stepId){
     f.fieldId=stepId+"-"+f.id;
   return f;
 }
-var LL_STEP_MAP={stepId:"i",order:"o",text:"x",fields:"f",timer:"tm"};
+var LL_STEP_MAP={stepId:"i",order:"o",text:"x",note:"nt",subChecks:"sc",
+  fields:"f",timer:"tm"};
+function llCompactSubChecks(list,stepId){
+  return (list||[]).map(function(sc){return sc.label;});
+}
+function llExpandSubChecks(list,stepId){
+  return (list||[]).map(function(label,j){
+    return {subId:stepId+"-c"+(j+1),label:llStr(label)};});
+}
 function llCompactStep(st,index){
-  var defaults={order:index+1,timer:{enabled:false,plannedSec:0}};
+  var defaults={order:index+1,note:"",subChecks:[],
+    timer:{enabled:false,plannedSec:0}};
   return llCompactObj(st,LL_STEP_MAP,defaults,{
+    subChecks:{to:function(list){return llCompactSubChecks(list,st.stepId);},
+      from:function(list){return llExpandSubChecks(list,st.stepId);}},
     fields:{to:function(fields){
         return (fields||[]).map(function(f){
           return llCompactField(f,st.stepId);});},
@@ -1066,8 +1160,10 @@ function llCompactStep(st,index){
 }
 function llExpandStep(c,index){
   var stepId=c&&c.i;
-  return llExpandObj(c,LL_STEP_MAP,
-    {order:index+1,timer:{enabled:false,plannedSec:0}},{
+  var out=llExpandObj(c,LL_STEP_MAP,
+    {order:index+1,note:"",subChecks:[],timer:{enabled:false,plannedSec:0}},{
+    subChecks:{to:function(list){return list;},
+      from:function(list){return llExpandSubChecks(list,stepId);}},
     fields:{to:function(fields){return fields;},
       from:function(fields){
         return (fields||[]).map(function(fc){
@@ -1076,6 +1172,9 @@ function llExpandStep(c,index){
       from:function(a){
         if(!Array.isArray(a))return a;
         return {enabled:!!a[0],plannedSec:a[1]||0};}}});
+  if(!Array.isArray(out.subChecks))out.subChecks=[];
+  if(out.note==null)out.note="";
+  return out;
 }
 var LL_PROTOCOL_MAP={format:"F",packageType:"P",formatVersion:"V",
   appVersion:"A",packageId:"g",protocolId:"p",runId:"r",
@@ -1264,14 +1363,15 @@ function newRun(pkg){
     (st.fields||[]).forEach(function(f){fieldUnits[f.fieldId]=f.unit||"";});
   });
   return {format:"DCWL",packageType:"run",formatVersion:pkg.formatVersion||3,
-    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.6",
+    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.7",
     protocolId:pkg.protocolId,runId:pkg.runId,experimentId:pkg.experimentId,
     experimentCode:pkg.experimentCode||"",title:pkg.title||"",
     sample:pkg.sample||"",fieldUnits:fieldUnits,
     protocolHash:pkg.contentHash||"",protocolSignature:pkg.signature||null,
     protocolSnapshot:pkg,operator:"",startedAt:new Date().toISOString(),
     finishedAt:"",steps:(pkg.checklist||[]).map(function(st){
-      return {stepId:st.stepId,done:false,values:{},anomaly:"",timerEvents:[]};}),
+      return {stepId:st.stepId,done:false,values:{},subDone:{},
+        anomaly:"",timerEvents:[]};}),
     photos:[]};
 }
 function addDraft(pkg,checks){
@@ -1407,7 +1507,15 @@ function render(){
     html+='<div class="card'+(rs.done?" done":"")+'" data-step="'+esc(st.stepId)+'">'
       +'<div class="step-head"><input type="checkbox" data-done '+(rs.done?"checked":"")
       +' aria-label="完成此步驟"><div class="step-text"><b>'+esc(st.order)+".</b> "
-      +esc(st.text)+"</div></div>";
+      +esc(st.text)+"</div></div>"
+      +(st.note?'<p class="sub" style="white-space:pre-wrap">'+esc(st.note)+"</p>":"");
+    (st.subChecks||[]).forEach(function(sc){
+      var sd=!!(rs.subDone&&rs.subDone[sc.subId]);
+      html+='<label class="sub" style="display:block;margin:6px 0">'
+        +'<input type="checkbox" data-sub="'+esc(sc.subId)+'" '
+        +(sd?"checked":"")+' style="width:22px;height:22px;accent-color:var(--teal)"> '
+        +esc(sc.label)+"</label>";
+    });
     (st.fields||[]).forEach(function(f){
       var val=rs.values[f.fieldId]==null?"":rs.values[f.fieldId];
       var dev=llDeviation(f,val);
@@ -1472,6 +1580,11 @@ function bind(){
     var stepId=card.dataset.step,rs=stepRun(stepId);
     card.querySelector("[data-done]").addEventListener("change",function(ev){
       rs.done=ev.target.checked;saveLocal();render();});
+    card.querySelectorAll("[data-sub]").forEach(function(input){
+      input.addEventListener("change",function(){
+        if(!rs.subDone)rs.subDone={};
+        rs.subDone[input.dataset.sub]=input.checked;
+        saveLocal();render();});});
     card.querySelectorAll("[data-field]").forEach(function(input){
       input.addEventListener("change",function(){
         rs.values[input.dataset.field]=input.type==="checkbox"
