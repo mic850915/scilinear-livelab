@@ -32,7 +32,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 .note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 .err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 </style></head><body>
-<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.5</p></header>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.6</p></header>
 <main>
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
@@ -1264,7 +1264,7 @@ function newRun(pkg){
     (st.fields||[]).forEach(function(f){fieldUnits[f.fieldId]=f.unit||"";});
   });
   return {format:"DCWL",packageType:"run",formatVersion:pkg.formatVersion||3,
-    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.5",
+    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.6",
     protocolId:pkg.protocolId,runId:pkg.runId,experimentId:pkg.experimentId,
     experimentCode:pkg.experimentCode||"",title:pkg.title||"",
     sample:pkg.sample||"",fieldUnits:fieldUnits,
@@ -1454,7 +1454,12 @@ function render(){
       +"</div></div>";
   });
   html+='<div class="card"><h2>完成並匯出</h2>'
-    +'<p class="sub">匯出 .run.dcwl 傳回主系統匯入對帳（理論 vs 實際偏差、計時、異常、照片）。若手機把檔名存成 .run.dcwl.json，不用改名，匯入時主系統仍可辨識。</p>'
+    +'<p class="sub">匯出 .run.dcwl 傳回主系統匯入對帳（理論 vs 實際偏差、計時、異常、照片）。run 檔含實際值與照片等 raw data，預設加密（AES-256-GCM），主系統匯入時輸入同一密碼解開。若手機把檔名存成 .run.dcwl.json，不用改名，匯入時主系統仍可辨識。</p>'
+    +'<label class="sub"><input type="checkbox" id="exportEncrypt" checked> 加密匯出（建議）</label>'
+    +'<div class="field"><label>加密密碼</label>'
+    +'<input type="password" id="exportPassword" autocomplete="new-password" placeholder="設定密碼，主系統匯入時要輸入同一組" value="'+esc(llRememberedRunPassword())+'"></div>'
+    +'<label class="sub"><input type="checkbox" id="exportRemember"'+(llRememberedRunPassword()?" checked":"")+'> 記住密碼於本機（明文存在此瀏覽器，方便下次匯出；共用裝置勿勾）</label>'
+    +'<p class="sub" id="exportPlainWarn" hidden>⚠ 不加密匯出：實際值、異常紀錄與照片將以明文存在檔案中，拿到檔案的人都看得到。</p>'
     +'<button class="btn" id="exportRun">匯出 .run.dcwl</button>'
     +'<button class="btn ghost" id="clearTask">清除本機任務</button></div>';
   box.innerHTML=html;
@@ -1487,9 +1492,13 @@ function bind(){
         saveLocal();render();
       }).catch(function(e){alert("照片處理失敗："+e.message);});});
   });
+  var encBox=document.querySelector("#exportEncrypt");
+  if(encBox)encBox.addEventListener("change",function(){
+    var w=document.querySelector("#exportPlainWarn");
+    if(w)w.hidden=encBox.checked;});
   document.querySelector("#exportRun").addEventListener("click",function(){
-    exportDraftRun(state).then(function(){
-      showImportMsg('<div class="note">.run.dcwl 已匯出，草稿標記為已匯出（仍保留在本機，可由草稿清單刪除）。若檔名變成 .run.dcwl.json，匯入時主系統仍可辨識，不用改名。</div>');
+    exportDraftRun(state).then(function(out){
+      showImportMsg('<div class="note">.run.dcwl 已匯出'+(out&&out.encrypted?"（已加密，主系統匯入時輸入密碼解開）":"（未加密，明文）")+'，草稿標記為已匯出（仍保留在本機，可由草稿清單刪除）。若檔名變成 .run.dcwl.json，匯入時主系統仍可辨識，不用改名。</div>');
     }).catch(function(e){alert("匯出失敗："+e.message);});
   });
   document.querySelector("#clearTask").addEventListener("click",function(){
@@ -1552,6 +1561,78 @@ function processPhoto(file){
       reject(new Error("無法讀取照片（格式可能不支援，如 HEIC，請先轉 JPG/PNG）"));};
     img.src=url;});
 }
+
+/* ================= v3.7.6 .run.dcwl 加密（raw data 保護） =================
+   protocol/QR 不加密（非機密）；run 檔含實際值/照片等 raw data，
+   匯出預設 AES-256-GCM 加密：PBKDF2-HMAC-SHA256 衍生金鑰、
+   隨機 salt(16B)/nonce(12B)、AAD 綁 runId+formatVersion。
+   外層只留 format/packageType/encrypted/runId 與加密參數，內容全密文。 */
+var LL_RUN_PBKDF2_ITER=210000;
+function llB64(bytes){var s="";for(var i=0;i<bytes.length;i+=32768)
+  s+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));return btoa(s);}
+function llUnB64(str){var bin=atob(String(str||""));var out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out;}
+function llRunAad(runId,formatVersion){
+  return new TextEncoder().encode("SciLINEAR-run|"+formatVersion+"|"+runId);}
+function llRunDeriveKey(password,salt,iter){
+  return crypto.subtle.importKey("raw",new TextEncoder().encode(password),
+    "PBKDF2",false,["deriveKey"]).then(function(km){
+    return crypto.subtle.deriveKey(
+      {name:"PBKDF2",salt:salt,iterations:iter||LL_RUN_PBKDF2_ITER,hash:"SHA-256"},
+      km,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);});}
+async function llEncryptRunPackage(run,password){
+  var salt=crypto.getRandomValues(new Uint8Array(16));
+  var iv=crypto.getRandomValues(new Uint8Array(12));
+  var key=await llRunDeriveKey(password,salt,LL_RUN_PBKDF2_ITER);
+  var ct=await crypto.subtle.encrypt(
+    {name:"AES-GCM",iv:iv,additionalData:llRunAad(run.runId,run.formatVersion)},
+    key,new TextEncoder().encode(JSON.stringify(run)));
+  return {format:"DCWL",packageType:"run",formatVersion:run.formatVersion,
+    appVersion:run.appVersion,encrypted:true,runId:run.runId,
+    encryption:{algo:"PBKDF2-HMAC-SHA256+AES-256-GCM",kdf:"PBKDF2",
+      hash:"SHA-256",iter:LL_RUN_PBKDF2_ITER,salt:llB64(salt),iv:llB64(iv),
+      aad:"SciLINEAR-run|"+run.formatVersion+"|"+run.runId},
+    ciphertext:llB64(new Uint8Array(ct))};}
+async function llDecryptRunPackage(pkg,password){
+  var enc=(pkg&&pkg.encryption)||{};
+  if(!pkg||!pkg.encrypted||!enc.salt||!enc.iv||!pkg.ciphertext)
+    throw new Error("加密 run 檔格式不完整，無法解密");
+  var key=await llRunDeriveKey(password,llUnB64(enc.salt),enc.iter);
+  var pt;
+  try{pt=await crypto.subtle.decrypt(
+    {name:"AES-GCM",iv:llUnB64(enc.iv),
+     additionalData:llRunAad(pkg.runId,pkg.formatVersion)},
+    key,llUnB64(pkg.ciphertext));}
+  catch(e){throw new Error("密碼錯誤或檔案已被竄改，解密失敗，未寫入任何資料");}
+  var run=JSON.parse(new TextDecoder().decode(pt));
+  if(run.runId!==pkg.runId)
+    throw new Error("解密內容 runId 與外層不符，已拒絕匯入");
+  return run;}
+
+var LL_RUN_PW_KEY="livelab-run-password";
+function llRememberedRunPassword(){
+  try{return localStorage.getItem(LL_RUN_PW_KEY)||"";}catch(e){return "";}}
+/* 匯出選項：主匯出區有欄位時讀欄位；草稿清單/衝突另存等路徑
+   用記住的密碼，否則 prompt 設定（取消需明示確認不加密）。 */
+function llAskExportOptions(){
+  var pwEl=document.querySelector("#exportPassword");
+  var encEl=document.querySelector("#exportEncrypt");
+  if(pwEl&&encEl){
+    if(!encEl.checked)return {encrypt:false,password:""};
+    var pw=pwEl.value||"";
+    if(!pw)throw new Error("已勾選加密但未輸入密碼；請輸入密碼，或取消勾選改不加密匯出");
+    var rem=document.querySelector("#exportRemember");
+    try{if(rem&&rem.checked)localStorage.setItem(LL_RUN_PW_KEY,pw);
+        else localStorage.removeItem(LL_RUN_PW_KEY);}catch(e){}
+    return {encrypt:true,password:pw};
+  }
+  var remembered=llRememberedRunPassword();
+  if(remembered)return {encrypt:true,password:remembered};
+  var entered=prompt("設定 .run.dcwl 加密密碼（raw data 保護，主系統匯入時需輸入同一密碼）：","");
+  if(entered)return {encrypt:true,password:entered};
+  if(confirm("未設定密碼。確定要「不加密」匯出嗎？實際值與照片將以明文存在檔案中，拿到檔案的人都看得到。"))
+    return {encrypt:false,password:""};
+  throw new Error("已取消匯出");}
 async function exportDraftRun(draft){
   if(!draft)throw new Error("沒有可匯出的草稿");
   if(!draft.run.finishedAt)draft.run.finishedAt=new Date().toISOString();
@@ -1559,8 +1640,10 @@ async function exportDraftRun(draft){
   delete out.contentHash;delete out.contentHashAlgo;
   out.contentHash=await llSha256Hex(llCanonical(out));
   out.contentHashAlgo="SHA-256";
+  var opts=llAskExportOptions();
+  var payload=opts.encrypt?await llEncryptRunPackage(out,opts.password):out;
   /* v3.7.5：用 octet-stream，避免 iOS Safari 把 .dcwl 當未知副檔名自動補 .json */
-  var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/octet-stream"});
+  var blob=new Blob([JSON.stringify(payload,null,2)],{type:"application/octet-stream"});
   var a=document.createElement("a");
   a.href=URL.createObjectURL(blob);
   a.download="LiveLab-"+String(out.title||"run").replace(/[\\/:*?"<>|\s]+/g,"-").slice(0,40)
@@ -1570,7 +1653,7 @@ async function exportDraftRun(draft){
   draft.exportedAt=new Date().toISOString();
   draft.updatedAt=draft.exportedAt;
   saveLocal({touch:false});
-  return out;
+  return payload;
 }
 function handleImportResult(res){
   if(res&&res.pending)return; /* 衝突提示已顯示，等待使用者選擇 */
