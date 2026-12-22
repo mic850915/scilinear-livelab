@@ -32,7 +32,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 .note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 .err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 </style></head><body>
-<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.3</p></header>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.4</p></header>
 <main>
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
@@ -1264,7 +1264,7 @@ function newRun(pkg){
     (st.fields||[]).forEach(function(f){fieldUnits[f.fieldId]=f.unit||"";});
   });
   return {format:"DCWL",packageType:"run",formatVersion:pkg.formatVersion||3,
-    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.3",
+    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.4",
     protocolId:pkg.protocolId,runId:pkg.runId,experimentId:pkg.experimentId,
     experimentCode:pkg.experimentCode||"",title:pkg.title||"",
     sample:pkg.sample||"",fieldUnits:fieldUnits,
