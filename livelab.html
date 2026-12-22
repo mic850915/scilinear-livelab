@@ -1,0 +1,1682 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2e927f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="LiveLab">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>SciLINEAR LiveLab — 行動實驗執行（離線）</title>
+<style>
+:root{--teal:#2e927f;--ink:#1d2b26;--ink2:#4a5a53;--line:#d8e2dc;--bg:#f4f8f5}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink)}
+header{background:#fff;border-bottom:1px solid var(--line);padding:14px 16px;position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0}header p{margin:4px 0 0;color:var(--ink2);font-size:13px}
+main{max-width:760px;margin:0 auto;padding:14px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.card h2{font-size:16px;margin:0 0 6px}.sub{color:var(--ink2);font-size:13px}
+.btn{display:inline-block;background:var(--teal);color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:15px;cursor:pointer;margin:4px 4px 4px 0}
+.btn.ghost{background:#fff;color:var(--teal);border:1px solid var(--teal)}
+.btn:disabled{opacity:.45}
+.field{margin:10px 0}.field label{display:block;font-size:13px;color:var(--ink2);margin-bottom:4px}
+.field input[type=text],.field input[type=number],.field textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;font-size:16px}
+.theory{font-size:12.5px;color:var(--ink2)}
+.over{color:#a63d3d;font-weight:700}
+.timer{font-variant-numeric:tabular-nums;font-size:26px;font-weight:700;margin:6px 0}
+.step-head{display:flex;gap:10px;align-items:flex-start}
+.step-head input[type=checkbox]{width:24px;height:24px;accent-color:var(--teal);flex:none;margin-top:2px}
+.done .step-text{color:var(--ink2);text-decoration:line-through}
+img.thumb{max-width:120px;border-radius:8px;margin:4px}
+.note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
+.err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
+</style></head><body>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.3</p></header>
+<main>
+<div class="card" id="importCard">
+<h2>匯入 protocol 任務</h2>
+<p class="sub">掃描主系統網址 QR 會自動匯入（資料在網址 # 之後，不經伺服器）；也可選擇 .protocol.dcwl，或複製 QR 內容貼上匯入（匯入同樣驗雜湊/簽章）。匯入後逐步填實際值、計時、拍照，完成後匯出 .run.dcwl 傳回主系統對帳。全程離線，草稿以 runId 分存在本機瀏覽器，新任務不會靜默覆蓋未匯出草稿。</p>
+<label class="btn">選擇 .protocol.dcwl<input type="file" id="protoFile" accept=".dcwl,.json,application/json,text/plain" hidden></label>
+<button class="btn ghost" id="resumeBtn" hidden>繼續上次未完成任務</button>
+<div class="field"><label>貼上 QR 內容匯入</label>
+<textarea id="qrPaste" rows="4" placeholder="掃描主系統 QR 後複製內容，貼到這裡（SLL1 開頭）" style="word-break:break-all"></textarea></div>
+<button class="btn" id="qrPasteBtn">貼上 QR 內容匯入</button>
+<div id="installHint"></div>
+<div id="draftList"></div>
+<div id="importMsg"></div>
+</div>
+<div id="task"></div>
+</main>
+<script>
+"use strict";
+/* ================= v3.7.3 LiveLab 離線版（共用核心，主程式與 livelab.html 共用） =================
+   David 核定設計：protocol 模板編輯時定義欄位（理論值先定），卡片直接輸出
+   .protocol.dcwl + QR，手機離線填實際值，匯回 .run.dcwl 對帳。
+   本區塊為純函數（不碰 DOM / storage），可於 Node 單元測試。 */
+var LL_FIELD_TYPES=["number","text","lot","check"];
+var LL_FIELD_TYPE_LABELS={number:"數值",text:"文字",lot:"批號",check:"勾選"};
+var LL_SIGN_SCOPE="all-except-signature-v1";
+function llStr(v){return v==null?"":String(v);}
+function llNum(v){var n=parseFloat(String(v==null?"":v).replace(/,/g,""));return isFinite(n)?n:null;}
+function llNormalizeField(f,j){
+  f=f||{};
+  return {id:llStr(f.id)||("f"+(j+1)),name:llStr(f.name),
+    type:LL_FIELD_TYPES.indexOf(f.type)>=0?f.type:"text",
+    unit:llStr(f.unit),theory:llStr(f.theory),
+    tolerancePct:(typeof f.tolerancePct==="number"&&isFinite(f.tolerancePct)&&f.tolerancePct>=0)
+      ?f.tolerancePct:null,
+    required:!!f.required};
+}
+function llNormalizeStepLive(c){
+  c=c||{};
+  var fields=(Array.isArray(c.liveFields)?c.liveFields:[]).map(llNormalizeField)
+    .filter(function(f){return f.name;});
+  var t=(c.liveTimer&&typeof c.liveTimer==="object")?c.liveTimer:{};
+  var plannedSec=(typeof t.plannedSec==="number"&&t.plannedSec>0)
+    ?Math.round(t.plannedSec):0;
+  /* R8：只有明示勾選計時且時長>0 才啟用；關閉/零秒不得被推算啟用 */
+  return {liveFields:fields,
+    liveTimer:{enabled:!!t.enabled&&plannedSec>0,plannedSec:plannedSec}};
+}
+/* 依步驟文字合理帶入預設欄位（模板建立/輸出時建議，使用者可改） */
+function llSuggestFields(text){
+  var s=llStr(text),out=[];
+  var add=function(name,type,unit,tol){out.push({id:"f"+(out.length+1),name:name,
+    type:type,unit:unit||"",theory:"",tolerancePct:(tol==null?null:tol),required:false});};
+  if(/秤|稱量|weigh/i.test(s))add("實際秤量","number","mg",5);
+  if(/體積|加入|加藥|pipette|移液|分注|上樣/i.test(s)&&!/秤|稱量/.test(s))add("實際體積","number","µL",5);
+  if(/濃度|稀釋/.test(s))add("實際濃度","number","",10);
+  if(/溫度|°C|培養箱|水浴|冰浴/.test(s))add("實際溫度","number","°C",null);
+  if(/pH/i.test(s))add("實際 pH","number","",null);
+  if(/OD\s?600|吸光|讀值|測量|計數|viability/i.test(s))add("量測值","number","",null);
+  if(/批號|lot|批次/i.test(s))add("批號","lot","",null);
+  if(/離心|轉速|rpm|g 力|×g/i.test(s)){add("實際轉速","number","rpm",10);}
+  if(/拍照|攝影|影像/.test(s))add("已拍照","check","",null);
+  return out;
+}
+function llSuggestTimerSec(text){
+  var s=llStr(text),m;
+  if(!/孵育|培養|作用|反應|離心|靜置|等待|incubat|搖|水浴|冰浴|加熱|冷卻|乾燥|染色|洗/.test(s))return 0;
+  m=s.match(/(\d+(?:\.\d+)?)\s*(?:–|-|~|至)\s*(\d+(?:\.\d+)?)\s*(分鐘|min|小時|hr|h|秒|sec|s)(?![a-z])/i)
+    ||s.match(/(\d+(?:\.\d+)?)\s*(分鐘|min|小時|hr|h|秒|sec|s)(?![a-z])/i);
+  if(!m)return 0;
+  var v=parseFloat(m[m.length-2]),u=m[m.length-1].toLowerCase();
+  if(u==="小時"||u==="hr"||u==="h")return Math.round(v*3600);
+  if(u==="秒"||u==="sec"||u==="s")return Math.round(v);
+  return Math.round(v*60);
+}
+/* 理論 vs 實際偏差：回傳 {theory,actual,delta,pct,over,filled} */
+function llDeviation(field,actual){
+  var th=llNum(field&&field.theory),ac=llNum(actual);
+  var filled=actual!=null&&String(actual).trim()!=="";
+  var out={theory:th,actual:ac,delta:null,pct:null,over:false,filled:filled};
+  if(th==null||ac==null)return out;
+  out.delta=ac-th;
+  if(th!==0)out.pct=(ac-th)/Math.abs(th)*100;
+  else out.pct=ac===0?0:Infinity;
+  if(field.tolerancePct!=null&&isFinite(out.pct))
+    out.over=Math.abs(out.pct)>field.tolerancePct;
+  else if(field.tolerancePct!=null&&!isFinite(out.pct))out.over=true;
+  return out;
+}
+/* 計時事件計算：events=[{type:start|pause|resume|finish,at:ISO}]，時間戳重算，
+   背景/鎖屏後依時間戳恢復，不靠 setInterval 累加。 */
+function llTimerElapsed(events,nowMs){
+  var evs=(Array.isArray(events)?events:[]).slice()
+    .filter(function(e){return e&&e.at&&isFinite(Date.parse(e.at));})
+    .sort(function(a,b){return Date.parse(a.at)-Date.parse(b.at);});
+  var total=0,segStart=null,state="idle",lastAt=null;
+  evs.forEach(function(e){
+    var t=Date.parse(e.at);lastAt=t;
+    if((e.type==="start"||e.type==="resume")&&segStart==null){segStart=t;state="running";}
+    else if(e.type==="pause"&&segStart!=null){total+=Math.max(0,t-segStart);segStart=null;state="paused";}
+    else if(e.type==="finish"){if(segStart!=null){total+=Math.max(0,t-segStart);segStart=null;}state="finished";}
+  });
+  var running=segStart!=null;
+  if(running&&typeof nowMs==="number"&&nowMs>segStart)total+=nowMs-segStart;
+  return {elapsedSec:Math.floor(total/1000),state:state,running:running,lastAt:lastAt};
+}
+function llFmtDuration(sec){
+  sec=Math.max(0,Math.round(sec||0));
+  var h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;
+  var p=function(n){return String(n).padStart(2,"0");};
+  return (h?h+":":"")+p(m)+":"+p(s);
+}
+/* protocol 套件組裝（簽章/雜湊由呼叫端補，純函數方便測試） */
+function llBuildProtocol(exp,opts){
+  opts=opts||{};
+  var steps=(exp.checklist||[]).map(function(c,i){
+    var live=llNormalizeStepLive(c);
+    var fields=live.liveFields.length?live.liveFields:llSuggestFields(c.text);
+    /* R8：計時只認明示設定，步驟文字推算（llSuggestTimerSec）僅供編輯
+       介面提示，不得在此啟用計時器 */
+    var planned=live.liveTimer.plannedSec;
+    return {stepId:"s"+(c.id!=null?c.id:i+1),order:i+1,text:llStr(c.text),
+      fields:fields.map(function(f,j){var nf=llNormalizeField(f,j);
+        nf.fieldId="s"+(c.id!=null?c.id:i+1)+"-"+nf.id;return nf;}),
+      timer:{enabled:!!(live.liveTimer.enabled&&planned>0),plannedSec:planned}};
+  });
+  return {format:"DCWL",packageType:"protocol",formatVersion:3,
+    appVersion:opts.appVersion||"",
+    protocolId:opts.protocolId||"",runId:opts.runId||"",
+    experimentId:exp.id,experimentCode:llStr(exp.expCode||exp.draftCode||""),
+    title:llStr(exp.title),templateKey:llStr(exp.templateKey),
+    sample:llStr(exp.sample),treatment:llStr(exp.treatment),dose:llStr(exp.dose),
+    purpose:llStr(exp.purpose),materials:llStr(exp.materials),
+    stepsText:llStr(exp.steps),keyParams:llStr(exp.keyParams),
+    checklist:steps,createdAt:opts.createdAt||new Date().toISOString(),
+    createdBy:llStr(opts.createdBy),exporter:opts.exporter||null,
+    /* R5：完整物件先組裝（含雜湊欄位佔位與簽署範圍）再雜湊、最後簽章 */
+    signatureScope:LL_SIGN_SCOPE,contentHash:"",contentHashAlgo:""};
+}
+function llValidateProtocol(pkg){
+  if(!pkg||typeof pkg!=="object")return "不是有效的 protocol 套件";
+  if(pkg.format!=="DCWL"||pkg.packageType!=="protocol")return "packageType 不是 protocol";
+  if(pkg.formatVersion!=null&&[2,3].indexOf(Number(pkg.formatVersion))<0)
+    return "protocol formatVersion "+pkg.formatVersion+" 不支援（支援 2 舊格式 / 3）";
+  if(!pkg.protocolId||!pkg.runId)return "缺少 protocolId/runId";
+  if(!Array.isArray(pkg.checklist)||!pkg.checklist.length)return "protocol 沒有步驟";
+  var stepIds={},fieldIds={};
+  for(var i=0;i<pkg.checklist.length;i++){
+    var st=pkg.checklist[i];
+    if(!st||!st.stepId)return "protocol 步驟缺少 stepId";
+    if(stepIds[st.stepId])return "protocol 步驟 ID 重複："+st.stepId;
+    stepIds[st.stepId]=true;
+    var fields=st.fields||[];
+    for(var j=0;j<fields.length;j++){
+      if(!fields[j]||!fields[j].fieldId)return "protocol 欄位缺少 fieldId";
+      if(fieldIds[fields[j].fieldId])
+        return "protocol 欄位 ID 重複："+fields[j].fieldId;
+      fieldIds[fields[j].fieldId]=true;
+    }
+  }
+  return "";
+}
+function llValidateRun(pkg){
+  if(!pkg||typeof pkg!=="object")return "不是有效的 run 套件";
+  if(pkg.format!=="DCWL"||pkg.packageType!=="run")return "packageType 不是 run";
+  if(!pkg.protocolId||!pkg.runId)return "缺少 protocolId/runId";
+  if(!Array.isArray(pkg.steps))return "run 缺少 steps";
+  return "";
+}
+/* 對帳：protocol 理論值 vs run 實際值，逐欄位回傳列 + 彙總 */
+function llReconcile(protocol,run){
+  var rows=[],over=0,filled=0,totalFields=0,anomalies=0,timers=[];
+  var runSteps={};
+  (run.steps||[]).forEach(function(rs){runSteps[rs.stepId]=rs;});
+  (protocol.checklist||[]).forEach(function(st){
+    var rs=runSteps[st.stepId]||{values:{},anomaly:"",done:false,timerEvents:[]};
+    if(rs.anomaly)anomalies++;
+    (st.fields||[]).forEach(function(f){
+      totalFields++;
+      var actual=rs.values?rs.values[f.fieldId]:"";
+      var dev=llDeviation(f,actual);
+      if(dev.filled)filled++;
+      if(dev.over)over++;
+      rows.push({stepId:st.stepId,stepText:st.text,fieldId:f.fieldId,
+        name:f.name,type:f.type,unit:f.unit,theory:f.theory,
+        tolerancePct:f.tolerancePct,actual:(actual==null?"":actual),
+        delta:dev.delta,pct:dev.pct,over:dev.over,filled:dev.filled});
+    });
+    if(st.timer&&st.timer.enabled&&st.timer.plannedSec>0){
+      var te=llTimerElapsed(rs.timerEvents||[]);
+      timers.push({stepId:st.stepId,stepText:st.text,
+        plannedSec:st.timer.plannedSec||0,elapsedSec:te.elapsedSec,
+        state:te.state,
+        over:(st.timer.plannedSec>0&&te.elapsedSec>st.timer.plannedSec*1.2)});
+    }
+  });
+  var doneSteps=(run.steps||[]).filter(function(s){return s.done;}).length;
+  return {rows:rows,timers:timers,overCount:over,filledCount:filled,
+    totalFields:totalFields,anomalyCount:anomalies,
+    doneSteps:doneSteps,totalSteps:(protocol.checklist||[]).length};
+}
+function llIsDuplicateRun(exp,run){
+  return (exp&&exp.liveRuns||[]).some(function(r){
+    return r.runId===run.runId;});
+}
+function llCanonical(v){
+  if(v===null||typeof v!=="object")return JSON.stringify(v);
+  if(Array.isArray(v))return "["+v.map(llCanonical).join(",")+"]";
+  return "{"+Object.keys(v).sort().filter(function(k){return v[k]!==undefined;})
+    .map(function(k){return JSON.stringify(k)+":"+llCanonical(v[k]);}).join(",")+"}";
+}
+
+/* ================= v3.7.3 簽署範圍統一（R5） =================
+   凍結定義（主程式與手機端完全一致）：
+   - contentHash = SHA-256(canonical(完整物件，排除 contentHash /
+     contentHashAlgo / signature 三欄))。組裝時先放入全部欄位（含
+     contentHash 佔位、contentHashAlgo、signatureScope），算完雜湊填回。
+   - ECDSA 簽章 = Sign(canonical(完整物件，僅排除 signature 本身))，
+     因此簽章涵蓋 contentHash、contentHashAlgo、signatureScope 與其餘
+     全部欄位；簽完不得再附加任何欄位。
+   - canonical = llCanonical（欄位名穩定排序序列化）。
+   - 舊格式（v3.7 先簽後附加 contentHash/contentHashAlgo、無
+     signatureScope 欄位）只走明示警告＋確認的相容路徑，驗證不略過：
+     仍須以舊範圍驗簽通過，否則阻擋。帶 signatureScope 的新格式不接受
+     降級用舊範圍驗證。 */
+function llClone(v){return JSON.parse(JSON.stringify(v));}
+function llProtocolHashPayload(pkg){
+  var c=llClone(pkg);delete c.contentHash;delete c.contentHashAlgo;
+  delete c.signature;return llCanonical(c);
+}
+function llProtocolSignPayload(pkg){
+  var c=llClone(pkg);delete c.signature;return llCanonical(c);
+}
+function llProtocolLegacySignPayload(pkg){
+  var c=llClone(pkg);delete c.signature;delete c.contentHash;
+  delete c.contentHashAlgo;return llCanonical(c);
+}
+function llBytesToB64Url(bytes){
+  var s="";bytes.forEach(function(b){s+=String.fromCharCode(b);});
+  return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+function llB64UrlToBytes(str){
+  var s=String(str||"").replace(/-/g,"+").replace(/_/g,"/");
+  while(s.length%4)s+="=";
+  var bin=atob(s),out=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+}
+function llB64ToB64Url(s){
+  return String(s||"").replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+function llB64UrlToB64(s){
+  var t=String(s||"").replace(/-/g,"+").replace(/_/g,"/");
+  while(t.length%4)t+="=";return t;
+}
+function llSubtle(){
+  return (typeof crypto!=="undefined"&&crypto&&crypto.subtle)?crypto.subtle:null;
+}
+function llSha256Hex(text){
+  var s=llSubtle();
+  if(!s)return Promise.resolve("");
+  return s.digest("SHA-256",new TextEncoder().encode(text)).then(function(buf){
+    return Array.prototype.map.call(new Uint8Array(buf),function(b){
+      return b.toString(16).padStart(2,"0");}).join("");
+  });
+}
+function llKeyFingerprint(jwk){
+  if(!jwk||!jwk.x||!jwk.y)return Promise.resolve("");
+  return llSha256Hex("ECDSA-P256|"+jwk.x+"|"+jwk.y).then(function(hex){
+    if(!hex)return "";
+    var up=hex.toUpperCase(),parts=[];
+    for(var i=0;i<Math.min(up.length,32);i+=4)parts.push(up.slice(i,i+4));
+    return parts.join("-");
+  });
+}
+function llEcdsaVerify(jwk,valueB64,text){
+  var s=llSubtle();
+  if(!s||!jwk||!valueB64)return Promise.resolve(false);
+  return s.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},false,["verify"])
+    .then(function(pk){
+      return s.verify({name:"ECDSA",hash:"SHA-256"},pk,
+        llB64UrlToBytes(llB64ToB64Url(valueB64)),
+        new TextEncoder().encode(text));
+    }).catch(function(){return false;});
+}
+/* 完整組裝後才雜湊、最後才簽章。hashFn(text)->{hash,algo}（主程式可傳
+   既有 hashText 以保留無 WebCrypto 時的標示 fallback）；signFn(pkg)->
+   signature 物件或 null（未簽章）。signFn 收到的是已含 contentHash /
+   contentHashAlgo / signatureScope 的完整物件，簽 llProtocolSignPayload。 */
+function llFinalizeProtocol(pkg,opts){
+  opts=opts||{};
+  pkg.signatureScope=LL_SIGN_SCOPE;
+  if(!("contentHash" in pkg))pkg.contentHash="";
+  if(!("contentHashAlgo" in pkg))pkg.contentHashAlgo="";
+  delete pkg.signature;
+  var hashFn=opts.hashFn||function(text){
+    return llSha256Hex(text).then(function(h){return {hash:h,algo:"SHA-256"};});};
+  return Promise.resolve(hashFn(llProtocolHashPayload(pkg))).then(function(r){
+    pkg.contentHash=r.hash;pkg.contentHashAlgo=r.algo;
+    if(!opts.signFn)return pkg;
+    return Promise.resolve(opts.signFn(pkg)).then(function(sig){
+      if(sig)pkg.signature=sig;
+      return pkg;
+    });
+  });
+}
+/* 驗證 protocol：回傳 {checks:[{label,ok:true|false|null,warning?}],
+   legacy:bool, unsigned:bool, failed:[...], warnings:[...]}
+   ok=null 表示無法獨立證明（未簽章/舊格式/非 SHA-256），不是通過。 */
+function llVerifyProtocolPackage(pkg){
+  var checks=[];
+  var hashP=Promise.resolve();
+  if(pkg&&pkg.contentHash){
+    if(pkg.contentHashAlgo&&pkg.contentHashAlgo!=="SHA-256"){
+      checks.push({label:"內容雜湊（"+pkg.contentHashAlgo+"，非 SHA-256，無法在此驗證）",
+        ok:null,warning:true});
+    }else{
+      hashP=llSha256Hex(llProtocolHashPayload(pkg)).then(function(h){
+        checks.push({label:"內容雜湊",ok:!!h&&h===pkg.contentHash});
+      });
+    }
+  }else{
+    checks.push({label:"無內容雜湊（舊格式，完整性無法證明）",ok:null,warning:true});
+  }
+  return hashP.then(function(){
+    var sig=pkg&&pkg.signature;
+    if(!sig||sig.algo!=="ECDSA-P256-SHA256"||!sig.value){
+      checks.push({label:"未簽章（來源無法獨立證明）",ok:null,warning:true});
+      return {checks:checks,legacy:false,unsigned:true};
+    }
+    if(!llSubtle()){
+      checks.push({label:"ECDSA 簽章（此環境無 WebCrypto，無法驗證）",ok:false});
+      return {checks:checks,legacy:false,unsigned:false};
+    }
+    return llKeyFingerprint(sig.publicKeyJwk).then(function(fp){
+      if(sig.fingerprint&&fp&&fp!==sig.fingerprint){
+        checks.push({label:"ECDSA 簽章公鑰指紋與宣稱指紋不一致",ok:false});
+        return {checks:checks,legacy:false,unsigned:false};
+      }
+      var label="ECDSA 簽章（指紋 "+(sig.fingerprint||fp||"")+"）";
+      return llEcdsaVerify(sig.publicKeyJwk,sig.value,llProtocolSignPayload(pkg))
+        .then(function(ok){
+          if(ok){checks.push({label:label,ok:true});
+            return {checks:checks,legacy:false,unsigned:false};}
+          /* 新格式（帶 signatureScope）不接受降級舊範圍 */
+          if(pkg.signatureScope){
+            checks.push({label:label,ok:false});
+            return {checks:checks,legacy:false,unsigned:false};
+          }
+          return llEcdsaVerify(sig.publicKeyJwk,sig.value,
+              llProtocolLegacySignPayload(pkg)).then(function(legacyOk){
+            if(legacyOk){
+              checks.push({label:label+"（舊格式相容：v3.7 先簽後附加雜湊，"
+                +"簽章未涵蓋 contentHash/contentHashAlgo）",
+                ok:null,warning:true,legacy:true});
+              return {checks:checks,legacy:true,unsigned:false};
+            }
+            checks.push({label:label,ok:false});
+            return {checks:checks,legacy:false,unsigned:false};
+          });
+        });
+    });
+  }).then(function(res){
+    res.failed=res.checks.filter(function(c){return c.ok===false;});
+    res.warnings=res.checks.filter(function(c){return c.ok===null;});
+    return res;
+  });
+}
+/* 匯入決策：驗證失敗一律阻擋；有警告（舊格式/未簽章/無雜湊）必須明示
+   確認才放行，不靜默略過。confirmed 為使用者已明示確認。 */
+function llProtocolImportDecision(verifyRes,confirmed){
+  if(!verifyRes||verifyRes.failed.length)
+    return {allowed:false,needsConfirm:false,
+      reason:"驗證失敗，禁止匯入："+(verifyRes?verifyRes.failed.map(
+        function(c){return c.label;}).join("、"):"無驗證結果")};
+  if(verifyRes.warnings.length&&!confirmed)
+    return {allowed:false,needsConfirm:true,
+      reason:"需明示確認："+verifyRes.warnings.map(
+        function(c){return c.label;}).join("；")};
+  return {allowed:true,needsConfirm:false,reason:""};
+}
+/* ================= v3.7.3 匯回對帳強制對齊（R8） =================
+   protocol 版本、protocolId/runId、experimentId、樣本、實驗代碼、
+   步驟 ID、欄位 ID、欄位單位逐項對齊； present 值不符 = errors 阻擋，
+   舊格式缺欄位 = warnings 明示（仍需確認才寫入）。 */
+function llCheckRunAlignment(protocol,run){
+  var errors=[],warnings=[];
+  if(!protocol){errors.push("缺少原始 protocol，無法對帳");return {errors:errors,warnings:warnings};}
+  if(!run){errors.push("缺少 run 套件");return {errors:errors,warnings:warnings};}
+  if(protocol.protocolId&&run.protocolId&&protocol.protocolId!==run.protocolId)
+    errors.push("protocolId 不符（protocol "+protocol.protocolId+" vs run "+run.protocolId+"）");
+  if(protocol.runId&&run.runId&&protocol.runId!==run.runId)
+    errors.push("runId 不符（protocol "+protocol.runId+" vs run "+run.runId+"）");
+  if(protocol.experimentId!=null&&run.experimentId!=null
+      &&String(protocol.experimentId)!==String(run.experimentId))
+    errors.push("experimentId 不符（protocol "+protocol.experimentId
+      +" vs run "+run.experimentId+"）");
+  var pv=protocol.formatVersion;
+  var rv=(run.protocolFormatVersion!=null)?run.protocolFormatVersion:run.formatVersion;
+  if(pv!=null&&rv!=null){
+    if(Number(pv)!==Number(rv))
+      errors.push("protocol 版本不符（protocol formatVersion "+pv
+        +" vs run 記錄 "+rv+"）");
+  }else warnings.push("protocol/run 缺版本欄位（舊格式），版本對齊無法證明");
+  if("sample" in run){
+    if(protocol.sample==null)
+      warnings.push("protocol 紀錄缺樣本欄位（舊格式），樣本對齊無法證明");
+    else if(llStr(run.sample)!==llStr(protocol.sample))
+      errors.push("樣本不符（protocol「"+llStr(protocol.sample)
+        +"」vs run「"+llStr(run.sample)+"」）");
+  }else warnings.push("run 未帶樣本欄位（舊格式），樣本對齊無法證明");
+  if(protocol.experimentCode&&run.experimentCode
+      &&protocol.experimentCode!==run.experimentCode)
+    errors.push("實驗代碼不符（protocol "+protocol.experimentCode
+      +" vs run "+run.experimentCode+"）");
+  var stepMap={},fieldUnit={};
+  (protocol.checklist||[]).forEach(function(st){
+    if(stepMap[st.stepId])errors.push("protocol 步驟 ID 重複："+st.stepId);
+    stepMap[st.stepId]=st;
+    (st.fields||[]).forEach(function(f){
+      if(fieldUnit[f.fieldId]!=null)errors.push("protocol 欄位 ID 重複："+f.fieldId);
+      fieldUnit[f.fieldId]={unit:llStr(f.unit),stepId:st.stepId};
+    });
+  });
+  var seenSteps={};
+  (run.steps||[]).forEach(function(rs){
+    if(seenSteps[rs.stepId])errors.push("run 步驟 ID 重複："+rs.stepId);
+    seenSteps[rs.stepId]=true;
+    var st=stepMap[rs.stepId];
+    if(!st){errors.push("run 有 protocol 不存在的步驟 ID："+rs.stepId);return;}
+    var fieldIds={};
+    (st.fields||[]).forEach(function(f){fieldIds[f.fieldId]=true;});
+    Object.keys(rs.values||{}).forEach(function(fid){
+      if(!fieldIds[fid])
+        errors.push("run 步驟 "+rs.stepId+" 有 protocol 不存在的欄位 ID："+fid);
+    });
+    if((rs.timerEvents||[]).length
+        &&!(st.timer&&st.timer.enabled&&st.timer.plannedSec>0))
+      errors.push("run 步驟 "+rs.stepId+" 有計時事件，但 protocol 該步驟未啟用計時");
+  });
+  Object.keys(stepMap).forEach(function(sid){
+    if(!seenSteps[sid])errors.push("run 缺少 protocol 步驟："+sid);
+  });
+  if(run.fieldUnits&&typeof run.fieldUnits==="object"){
+    Object.keys(run.fieldUnits).forEach(function(fid){
+      if(!fieldUnit[fid])errors.push("run 單位表有不存在的欄位 ID："+fid);
+      else if(llStr(run.fieldUnits[fid])!==fieldUnit[fid].unit)
+        errors.push("欄位 "+fid+" 單位不符（protocol「"+fieldUnit[fid].unit
+          +"」vs run「"+llStr(run.fieldUnits[fid])+"」）");
+    });
+    var missingUnits=Object.keys(fieldUnit).filter(function(fid){
+      return !(fid in run.fieldUnits);});
+    if(missingUnits.length)
+      warnings.push("run 單位表缺欄位 "+missingUnits.join("、")+"，單位對齊不完整");
+  }else warnings.push("run 未帶欄位單位表（舊格式），單位對齊無法證明");
+  (run.photos||[]).forEach(function(ph){
+    if(ph&&ph.stepId&&!stepMap[ph.stepId])
+      errors.push("run 照片有不存在的步驟 ID："+ph.stepId);
+  });
+  return {errors:errors,warnings:warnings};
+}
+/* ================= v3.7.3 分享剝除 LiveLab 實測值（R7） =================
+   關閉「分享原始表格」時，liveRuns 實測值（steps.values / anomaly /
+   timerEvents）不得進分享包；只保留 run 摘要（次數/時間/操作者）。
+   llFindLiveActualLeaks 為匯出前欄位核對：深掃任意 payload。 */
+function llStripLiveRunActuals(run){
+  run=run||{};
+  return {runId:run.runId||"",protocolId:run.protocolId||"",
+    operator:run.operator||"",startedAt:run.startedAt||"",
+    finishedAt:run.finishedAt||"",importedAt:run.importedAt||"",
+    importedBy:run.importedBy||"",
+    reconcile:run.reconcile?llClone(run.reconcile):null,
+    photoCount:(typeof run.photoCount==="number"?run.photoCount:0),
+    actualsStripped:true};
+}
+function llStripLiveActualsDeep(node){
+  if(!node||typeof node!=="object")return node;
+  if(Array.isArray(node)){node.forEach(llStripLiveActualsDeep);return node;}
+  Object.keys(node).forEach(function(k){
+    if(k==="liveRuns"&&Array.isArray(node[k]))
+      node[k]=node[k].map(llStripLiveRunActuals);
+    else llStripLiveActualsDeep(node[k]);
+  });
+  return node;
+}
+function llFindLiveActualLeaks(node,path,out){
+  path=path||"$";out=out||[];
+  if(!node||typeof node!=="object")return out;
+  if(Array.isArray(node)){
+    node.forEach(function(v,i){llFindLiveActualLeaks(v,path+"["+i+"]",out);});
+    return out;
+  }
+  Object.keys(node).forEach(function(k){
+    var v=node[k];
+    if(k==="liveRuns"&&Array.isArray(v)){
+      v.forEach(function(run,i){
+        if(!run||typeof run!=="object")return;
+        var hasSteps=Array.isArray(run.steps)&&run.steps.some(function(s){
+          return s&&((s.values&&Object.keys(s.values).some(function(fid){
+              return s.values[fid]!=null&&String(s.values[fid])!=="";}))
+            ||s.anomaly||(s.timerEvents||[]).length);});
+        if(hasSteps)out.push(path+".liveRuns["+i+"].steps（實測值）");
+        if(run.photos&&run.photos.length)
+          out.push(path+".liveRuns["+i+"].photos");
+      });
+    }else llFindLiveActualLeaks(v,path+"."+k,out);
+  });
+  return out;
+}
+/* ================= v3.7.3 手機草稿以 runId 分存（R8） =================
+   不新增/不改 storage key：同一 key 的值改為
+   {version:2,activeRunId,drafts:{runId:{protocol,run,checks,
+   updatedAt,exportedAt}},protocol,run,checks（active 鏡像，舊版相容）}。
+   舊格式 {protocol,run} 自動遷移為單一草稿。 */
+function llRunHasContent(run){
+  if(!run)return false;
+  if(run.operator)return true;
+  if((run.photos||[]).length)return true;
+  return (run.steps||[]).some(function(s){
+    return s&&(s.done||s.anomaly||(s.timerEvents||[]).length
+      ||Object.keys(s.values||{}).some(function(fid){
+        return s.values[fid]!=null&&String(s.values[fid])!=="";}));
+  });
+}
+function llDraftStoreNormalize(raw){
+  var store={version:2,activeRunId:"",drafts:{}};
+  if(!raw||typeof raw!=="object")return store;
+  if(raw.drafts&&typeof raw.drafts==="object"){
+    Object.keys(raw.drafts).forEach(function(rid){
+      var d=raw.drafts[rid];
+      if(d&&d.protocol&&d.run&&d.run.runId)store.drafts[d.run.runId]=d;
+    });
+    if(raw.activeRunId&&store.drafts[raw.activeRunId])
+      store.activeRunId=raw.activeRunId;
+    else{
+      var ids=Object.keys(store.drafts);
+      store.activeRunId=ids.length?ids[ids.length-1]:"";
+    }
+    return store;
+  }
+  if(raw.protocol&&raw.run&&raw.run.runId){
+    store.drafts[raw.run.runId]={protocol:raw.protocol,run:raw.run,
+      checks:raw.checks||[],updatedAt:raw.updatedAt||"",
+      exportedAt:raw.exportedAt||""};
+    store.activeRunId=raw.run.runId;
+  }
+  return store;
+}
+function llDraftIsUnexported(draft){
+  if(!draft||!llRunHasContent(draft.run))return false;
+  if(!draft.exportedAt)return true;
+  return !draft.updatedAt||draft.updatedAt>draft.exportedAt;
+}
+function llUnexportedDrafts(store,exceptRunId){
+  return Object.keys((store&&store.drafts)||{})
+    .map(function(rid){return store.drafts[rid];})
+    .filter(function(d){
+      return llDraftIsUnexported(d)
+        &&(!exceptRunId||d.run.runId!==exceptRunId);});
+}
+/* ================= v3.7.3 手機照片格式保留決策（R7） =================
+   純決策函數（canvas 執行在手機端）：尺寸未超上限時保留原始位元組與
+   格式；需縮放時 PNG 盡量仍輸出 PNG（重新編碼須標示 transcoded 與
+   原因），PNG 縮放後仍過大才轉 JPEG 並標示。 */
+var LL_PHOTO_MAX_DIM=1600;
+var LL_PHOTO_PNG_MAX_DATAURL=2600000;
+function llPhotoStorePlan(originalType,width,height){
+  var type=llStr(originalType)||"application/octet-stream";
+  var maxDim=Math.max(width||0,height||0);
+  if(maxDim>0&&maxDim<=LL_PHOTO_MAX_DIM)
+    return {preserveOriginal:true,outputType:type,transcoded:false,
+      reason:"",scale:1};
+  var scale=maxDim>0?Math.min(1,LL_PHOTO_MAX_DIM/maxDim):1;
+  if(type==="image/png")
+    return {preserveOriginal:false,outputType:"image/png",transcoded:true,
+      reason:"尺寸超過 "+LL_PHOTO_MAX_DIM+"px，縮放並以 PNG 重新編碼（保留 PNG 格式）",
+      scale:scale};
+  return {preserveOriginal:false,outputType:"image/jpeg",transcoded:true,
+    reason:"尺寸超過 "+LL_PHOTO_MAX_DIM+"px，縮放並轉碼為 JPEG"
+      +(type!=="image/jpeg"?"（原始格式 "+type+"）":"（JPEG 重新編碼）"),
+    scale:scale};
+}
+
+/* ================= 自寫 QR Code 產生器（Byte 模式 / EC level M / 版本 1–40，離線） =================
+   v3.7.3：由 V6（106 bytes）擴至 V40-M（2331 bytes），QR 帶完整
+   protocol（精簡+壓縮，見 llQrEncodeProtocol）；仍超容量時明確提示
+   傳檔。表格依 ISO/IEC 18004 EC block / alignment 規格：每列
+   {dataCw, ecPerBlock, blocks, align, cap}，cap 為 Byte 模式容量。
+   演算法依 ISO/IEC 18004 公開規格自寫。 */
+var LL_QR_M=[null,
+  {dataCw:16,ecPerBlock:10,blocks:1,align:[],cap:14},
+  {dataCw:28,ecPerBlock:16,blocks:1,align:[6,18],cap:26},
+  {dataCw:44,ecPerBlock:26,blocks:1,align:[6,22],cap:42},
+  {dataCw:64,ecPerBlock:18,blocks:2,align:[6,26],cap:62},
+  {dataCw:86,ecPerBlock:24,blocks:2,align:[6,30],cap:84},
+  {dataCw:108,ecPerBlock:16,blocks:4,align:[6,34],cap:106},
+  {dataCw:124,ecPerBlock:18,blocks:4,align:[6,22,38],cap:122},
+  {dataCw:154,ecPerBlock:22,blocks:4,align:[6,24,42],cap:152},
+  {dataCw:182,ecPerBlock:22,blocks:5,align:[6,26,46],cap:180},
+  {dataCw:216,ecPerBlock:26,blocks:5,align:[6,28,50],cap:213},
+  {dataCw:254,ecPerBlock:30,blocks:5,align:[6,30,54],cap:251},
+  {dataCw:290,ecPerBlock:22,blocks:8,align:[6,32,58],cap:287},
+  {dataCw:334,ecPerBlock:22,blocks:9,align:[6,34,62],cap:331},
+  {dataCw:365,ecPerBlock:24,blocks:9,align:[6,26,46,66],cap:362},
+  {dataCw:415,ecPerBlock:24,blocks:10,align:[6,26,48,70],cap:412},
+  {dataCw:453,ecPerBlock:28,blocks:10,align:[6,26,50,74],cap:450},
+  {dataCw:507,ecPerBlock:28,blocks:11,align:[6,30,54,78],cap:504},
+  {dataCw:563,ecPerBlock:26,blocks:13,align:[6,30,56,82],cap:560},
+  {dataCw:627,ecPerBlock:26,blocks:14,align:[6,30,58,86],cap:624},
+  {dataCw:669,ecPerBlock:26,blocks:16,align:[6,34,62,90],cap:666},
+  {dataCw:714,ecPerBlock:26,blocks:17,align:[6,28,50,72,94],cap:711},
+  {dataCw:782,ecPerBlock:28,blocks:17,align:[6,26,50,74,98],cap:779},
+  {dataCw:860,ecPerBlock:28,blocks:18,align:[6,30,54,78,102],cap:857},
+  {dataCw:914,ecPerBlock:28,blocks:20,align:[6,28,54,80,106],cap:911},
+  {dataCw:1000,ecPerBlock:28,blocks:21,align:[6,32,58,84,110],cap:997},
+  {dataCw:1062,ecPerBlock:28,blocks:23,align:[6,30,58,86,114],cap:1059},
+  {dataCw:1128,ecPerBlock:28,blocks:25,align:[6,34,62,90,118],cap:1125},
+  {dataCw:1193,ecPerBlock:28,blocks:26,align:[6,26,50,74,98,122],cap:1190},
+  {dataCw:1267,ecPerBlock:28,blocks:28,align:[6,30,54,78,102,126],cap:1264},
+  {dataCw:1373,ecPerBlock:28,blocks:29,align:[6,26,52,78,104,130],cap:1370},
+  {dataCw:1455,ecPerBlock:28,blocks:31,align:[6,30,56,82,108,134],cap:1452},
+  {dataCw:1541,ecPerBlock:28,blocks:33,align:[6,34,60,86,112,138],cap:1538},
+  {dataCw:1631,ecPerBlock:28,blocks:35,align:[6,30,58,86,114,142],cap:1628},
+  {dataCw:1725,ecPerBlock:28,blocks:37,align:[6,34,62,90,118,146],cap:1722},
+  {dataCw:1812,ecPerBlock:28,blocks:38,align:[6,30,54,78,102,126,150],cap:1809},
+  {dataCw:1914,ecPerBlock:28,blocks:40,align:[6,24,50,76,102,128,154],cap:1911},
+  {dataCw:1992,ecPerBlock:28,blocks:43,align:[6,28,54,80,106,132,158],cap:1989},
+  {dataCw:2102,ecPerBlock:28,blocks:45,align:[6,32,58,84,110,136,162],cap:2099},
+  {dataCw:2216,ecPerBlock:28,blocks:47,align:[6,26,54,82,110,138,166],cap:2213},
+  {dataCw:2334,ecPerBlock:28,blocks:49,align:[6,30,58,86,114,142,170],cap:2331}];
+var LL_QR_MAX_VERSION=40;
+function llQrCapacityBytes(){return LL_QR_M[LL_QR_MAX_VERSION].cap;}
+var LL_GF_EXP=[],LL_GF_LOG=[];
+(function(){var x=1;for(var i=0;i<255;i++){LL_GF_EXP[i]=x;LL_GF_LOG[x]=i;
+  x<<=1;if(x&0x100)x^=0x11d;}for(var j=255;j<512;j++)LL_GF_EXP[j]=LL_GF_EXP[j-255];})();
+function llGfMul(a,b){return (a&&b)?LL_GF_EXP[LL_GF_LOG[a]+LL_GF_LOG[b]]:0;}
+function llRsDivisor(deg){
+  var poly=[0,0]; /* 係數以 log 表示的慣用建構，改用一般係數 */
+  var result=[];for(var i=0;i<deg-1;i++)result.push(0);result.push(1);
+  var root=1;
+  for(var j=0;j<deg;j++){
+    for(var k=0;k<result.length;k++){
+      result[k]=llGfMul(result[k],root);
+      if(k+1<result.length)result[k]^=result[k+1];
+    }
+    root=llGfMul(root,2);
+  }
+  return result;
+}
+function llRsRemainder(data,divisor){
+  var result=divisor.map(function(){return 0;});
+  data.forEach(function(b){
+    var factor=b^result.shift();result.push(0);
+    divisor.forEach(function(coef,i){result[i]^=llGfMul(coef,factor);});
+  });
+  return result;
+}
+function llQrDataCodewords(bytes,ver){
+  var spec=LL_QR_M[ver],bits=[];
+  var push=function(val,len){for(var i=len-1;i>=0;i--)bits.push((val>>>i)&1);};
+  push(0x4,4);push(bytes.length,ver<=9?8:16);
+  bytes.forEach(function(b){push(b,8);});
+  var capBits=spec.dataCw*8;
+  push(0,Math.min(4,capBits-bits.length));
+  while(bits.length%8)bits.push(0);
+  var cw=[];
+  for(var i=0;i<bits.length;i+=8){var v=0;for(var j=0;j<8;j++)v=(v<<1)|bits[i+j];cw.push(v);}
+  for(var pad=0;cw.length<spec.dataCw;pad++)cw.push(pad%2?0x11:0xec);
+  return cw;
+}
+function llQrMatrix(text){
+  var bytes=Array.prototype.slice.call(new TextEncoder().encode(String(text)));
+  var ver=0;
+  for(var v=1;v<=LL_QR_MAX_VERSION;v++)
+    if(bytes.length<=LL_QR_M[v].cap){ver=v;break;}
+  if(!ver)throw new Error("QR 內容 "+bytes.length+" bytes 超過容量上限 "
+    +llQrCapacityBytes()+" bytes（V"+LL_QR_MAX_VERSION
+    +"-M），請改傳 .protocol.dcwl 檔案到手機匯入");
+  var spec=LL_QR_M[ver],size=ver*4+17;
+  var data=llQrDataCodewords(bytes,ver);
+  /* EC blocks：短 block 在前、長 block（+1）在後，交錯輸出 */
+  var shortLen=Math.floor(spec.dataCw/spec.blocks);
+  var longCount=spec.dataCw%spec.blocks;
+  var divisor=llRsDivisor(spec.ecPerBlock);
+  var blocks=[],ecs=[],offset=0;
+  for(var b=0;b<spec.blocks;b++){
+    var blen=shortLen+(b>=spec.blocks-longCount?1:0);
+    var blk=data.slice(offset,offset+blen);offset+=blen;
+    blocks.push(blk);ecs.push(llRsRemainder(blk,divisor));}
+  var finalBits=[];
+  var pushByte=function(x){for(var i=7;i>=0;i--)finalBits.push((x>>>i)&1);};
+  for(var i2=0;i2<shortLen+1;i2++)blocks.forEach(function(blk){
+    if(i2<blk.length)pushByte(blk[i2]);});
+  for(var i3=0;i3<spec.ecPerBlock;i3++)ecs.forEach(function(ec){pushByte(ec[i3]);});
+  /* remainder bits：由 raw data modules 公式推得 */
+  var numAlign=Math.floor(ver/7)+2;
+  var rawModules=(16*ver+128)*ver+64
+    -(ver>=2?((25*numAlign-10)*numAlign-55):0)-(ver>=7?36:0);
+  var remBits=rawModules%8;
+  for(var r=0;r<remBits;r++)finalBits.push(0);
+  /* 模組矩陣：-1 未定，0 白，1 黑；func 標記功能圖案 */
+  var mod=[],func=[];
+  for(var y=0;y<size;y++){mod.push(new Array(size).fill(-1));func.push(new Array(size).fill(false));}
+  var setF=function(x,y,val){if(x>=0&&x<size&&y>=0&&y<size){mod[y][x]=val;func[y][x]=true;}};
+  var finder=function(cx,cy){
+    for(var dy=-4;dy<=4;dy++)for(var dx=-4;dx<=4;dx++){
+      var d=Math.max(Math.abs(dx),Math.abs(dy));
+      setF(cx+dx,cy+dy,(d!==2&&d!==4)?1:0);}};
+  finder(3,3);finder(size-4,3);finder(3,size-4);
+  for(var i4=8;i4<size-8;i4++){setF(i4,6,i4%2?0:1);setF(6,i4,i4%2?0:1);}
+  var alignFirst=spec.align[0],alignLast=spec.align[spec.align.length-1];
+  spec.align.forEach(function(cy){spec.align.forEach(function(cx){
+    /* 只跳過與 finder 重疊的三個角落；壓在 timing 上的 alignment 照畫 */
+    if(spec.align.length>1
+      &&(cx===alignFirst||cx===alignLast)&&(cy===alignFirst||cy===alignLast)
+      &&!(cx===alignLast&&cy===alignLast))return;
+    if(spec.align.length<=2&&func[cy][cx])return;
+    for(var dy=-2;dy<=2;dy++)for(var dx=-2;dx<=2;dx++)
+      setF(cx+dx,cy+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1?1:0);});});
+  /* 格式資訊保留區 + dark module */
+  for(var i5=0;i5<9;i5++){if(!func[8][i5])setF(i5,8,0);if(!func[i5][8])setF(8,i5,0);}
+  for(var i6=0;i6<8;i6++){setF(size-1-i6,8,0);setF(8,size-1-i6,0);}
+  setF(8,size-8,1);
+  /* 版本資訊（V>=7）：18 bits BCH，左下與右上各一份 */
+  if(ver>=7){
+    var vrem=ver;
+    for(var vi=0;vi<12;vi++)vrem=(vrem<<1)^(((vrem>>>11)&1)?0x1f25:0);
+    var vbits=(ver<<12)|(vrem&0xfff);
+    for(var vj=0;vj<18;vj++){
+      var vbit=(vbits>>>vj)&1;
+      setF(Math.floor(vj/3),size-11+(vj%3),vbit);
+      setF(size-11+(vj%3),Math.floor(vj/3),vbit);
+    }
+  }
+  /* 資料位元 zigzag 填入 */
+  var bitIdx=0;
+  for(var right=size-1;right>=1;right-=2){
+    if(right===6)right=5;
+    for(var vert=0;vert<size;vert++){
+      for(var j2=0;j2<2;j2++){
+        var x=right-j2;
+        var upward=((right+1)&2)===0;
+        var yy=upward?size-1-vert:vert;
+        if(!func[yy][x]){
+          mod[yy][x]=bitIdx<finalBits.length?finalBits[bitIdx++]:0;
+        }
+      }
+    }
+  }
+  var maskFns=[
+    function(x,y){return (x+y)%2===0;},
+    function(x,y){return y%2===0;},
+    function(x,y){return x%3===0;},
+    function(x,y){return (x+y)%3===0;},
+    function(x,y){return (Math.floor(y/2)+Math.floor(x/3))%2===0;},
+    function(x,y){return (x*y)%2+(x*y)%3===0;},
+    function(x,y){return ((x*y)%2+(x*y)%3)%2===0;},
+    function(x,y){return ((x+y)%2+(x*y)%3)%2===0;}];
+  var formatBits=function(mask){
+    var data2=(0<<3)|mask; /* EC level M = 00 */
+    var rem=data2;
+    for(var i7=0;i7<10;i7++)rem=(rem<<1)^(((rem>>>9)&1)?0x537:0);
+    return ((data2<<10)|(rem&0x3ff))^0x5412;
+  };
+  var applyFormat=function(m,fb){
+    var get=function(i){return (fb>>>i)&1;};
+    for(var i8=0;i8<=5;i8++)m[i8][8]=get(i8);
+    m[7][8]=get(6);m[8][8]=get(7);m[8][7]=get(8);
+    for(var i9=9;i9<15;i9++)m[8][14-i9]=get(i9);
+    for(var i10=0;i10<8;i10++)m[8][size-1-i10]=get(i10);
+    for(var i11=8;i11<15;i11++)m[size-15+i11][8]=get(i11);
+    m[size-8][8]=1;
+  };
+  var penalty=function(m){
+    var score=0,x,y,run,runColor;
+    var lineScore=function(line){
+      var s=0,rc=line[0],rl=1;
+      for(var i=1;i<line.length;i++){
+        if(line[i]===rc)rl++;
+        else{if(rl>=5)s+=3+(rl-5);rc=line[i];rl=1;}}
+      if(rl>=5)s+=3+(rl-5);
+      return s;};
+    var cols=[];
+    for(var cx2=0;cx2<size;cx2++)
+      cols.push(m.map(function(row){return row[cx2];}));
+    for(y=0;y<size;y++){score+=lineScore(m[y]);
+      score+=lineScore(cols[y]);}
+    for(y=0;y<size-1;y++)for(x=0;x<size-1;x++)
+      if(m[y][x]===m[y][x+1]&&m[y][x]===m[y+1][x]&&m[y][x]===m[y+1][x+1])score+=3;
+    var pat1=[1,0,1,1,1,0,1,0,0,0,0],pat2=[0,0,0,0,1,0,1,1,1,0,1];
+    var matchPat=function(line,i,pat){
+      for(var k=0;k<11;k++)if(line[i+k]!==pat[k])return false;return true;};
+    for(y=0;y<size;y++)for(x=0;x+11<=size;x++){
+      if(matchPat(m[y],x,pat1)||matchPat(m[y],x,pat2))score+=40;
+      if(matchPat(cols[y],x,pat1)||matchPat(cols[y],x,pat2))score+=40;}
+    var dark=0;m.forEach(function(row){row.forEach(function(c){dark+=c;});});
+    var pct=dark*100/(size*size);
+    score+=Math.floor(Math.abs(pct-50)/5)*10;
+    return score;
+  };
+  var best=null,bestScore=Infinity;
+  for(var mask=0;mask<8;mask++){
+    var trial=mod.map(function(row){return row.slice();});
+    for(var yy2=0;yy2<size;yy2++)for(var xx=0;xx<size;xx++)
+      if(!func[yy2][xx]&&maskFns[mask](xx,yy2))trial[yy2][xx]^=1;
+    applyFormat(trial,formatBits(mask));
+    var sc=penalty(trial);
+    if(sc<bestScore){bestScore=sc;best=trial;}
+  }
+  return {version:ver,size:size,modules:best,bytes:bytes.length,
+    capacity:spec.cap};
+}
+function llQrSvg(text,cell){
+  var qr=llQrMatrix(text);
+  if(!cell)cell=Math.max(2,Math.floor(420/(qr.size+8)));
+  var quiet=4,dim=(qr.size+quiet*2)*cell,path="";
+  qr.modules.forEach(function(row,y){row.forEach(function(c,x){
+    if(c)path+="M"+((x+quiet)*cell)+" "+((y+quiet)*cell)
+      +"h"+cell+"v"+cell+"h-"+cell+"z";});});
+  return '<svg width="'+dim+'" height="'+dim
+    +'" viewBox="0 0 '+dim+" "+dim+'" role="img" aria-label="LiveLab QR code">'
+    +'<rect width="'+dim+'" height="'+dim+'" fill="#fff"/><path fill="#111" d="'
+    +path+'"/></svg>';
+}
+
+/* ================= v3.7.3 QR 完整 protocol 編解碼 =================
+   QR 內容 = 完整 protocol（非摘要）：短 key 精簡 JSON，必要時
+   CompressionStream('deflate-raw') 壓縮後 base64url；無壓縮支援或
+   壓縮不划算時用精簡 JSON 原文。格式：
+     SLL1J<精簡JSON>            （未壓縮）
+     SLL1Z.<base64url(deflate)>（壓縮）
+   精簡/還原必須逐欄位還原簽署物件（未知欄位進 zz 額外袋、缺欄位進
+   abs 清單），還原後照常驗雜湊/簽章。超 QR 容量（V40-M 2331 bytes）
+   時明確提示傳檔；文字內容本身仍可複製貼上匯入。 */
+var LL_QR_PREFIX="SLL1";
+function llUuidToCompact(v){
+  var s=llStr(v);
+  if(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(s)){
+    var hex=s.replace(/-/g,""),bytes=new Uint8Array(16);
+    for(var i=0;i<16;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);
+    return llBytesToB64Url(bytes);
+  }
+  return "~"+s;
+}
+function llUuidFromCompact(v){
+  var s=llStr(v);
+  if(s.charAt(0)==="~")return s.slice(1);
+  if(/^[A-Za-z0-9_-]{22}$/.test(s)){
+    try{
+      var bytes=llB64UrlToBytes(s);
+      if(bytes.length===16){
+        var hex=Array.prototype.map.call(bytes,function(b){
+          return b.toString(16).padStart(2,"0");}).join("");
+        return hex.slice(0,8)+"-"+hex.slice(8,12)+"-"+hex.slice(12,16)
+          +"-"+hex.slice(16,20)+"-"+hex.slice(20);
+      }
+    }catch(e){}
+  }
+  return s;
+}
+function llHashToCompact(v){
+  var s=llStr(v);
+  if(/^[0-9a-fA-F]{64}$/.test(s)){
+    var bytes=new Uint8Array(32);
+    for(var i=0;i<32;i++)bytes[i]=parseInt(s.slice(i*2,i*2+2),16);
+    return llBytesToB64Url(bytes);
+  }
+  return s?"~"+s:"";
+}
+function llHashFromCompact(v){
+  var s=llStr(v);
+  if(!s)return "";
+  if(s.charAt(0)==="~")return s.slice(1);
+  if(/^[A-Za-z0-9_-]{43}$/.test(s)){
+    try{
+      var bytes=llB64UrlToBytes(s);
+      if(bytes.length===32)return Array.prototype.map.call(bytes,function(b){
+        return b.toString(16).padStart(2,"0");}).join("");
+    }catch(e){}
+  }
+  return s;
+}
+function llIsoToCompact(v){
+  var s=llStr(v),ms=Date.parse(s);
+  if(s&&isFinite(ms)&&new Date(ms).toISOString()===s)return ms;
+  return "~"+s;
+}
+function llIsoFromCompact(v){
+  if(typeof v==="number")return new Date(v).toISOString();
+  var s=llStr(v);return s.charAt(0)==="~"?s.slice(1):s;
+}
+function llColorToCompact(v){
+  var s=llStr(v);
+  return /^#[0-9a-fA-F]{6}$/.test(s)?parseInt(s.slice(1),16):"~"+s;
+}
+function llColorFromCompact(v){
+  if(typeof v==="number")return "#"+v.toString(16).padStart(6,"0");
+  var s=llStr(v);return s.charAt(0)==="~"?s.slice(1):s;
+}
+/* 通用短 key 映射：map={原欄位:短key}，defaults={原欄位:預設值}，
+   transforms={原欄位:{to,from}}。未知欄位進 zz、缺欄位進 abs，
+   還原逐欄位一致。 */
+function llCompactObj(obj,map,defaults,transforms){
+  obj=obj||{};defaults=defaults||{};transforms=transforms||{};
+  var out={},abs=[],known={};
+  Object.keys(map).forEach(function(k){
+    known[k]=true;
+    if(!(k in obj)){abs.push(k);return;}
+    var v=obj[k];
+    if(k in defaults&&JSON.stringify(v)===JSON.stringify(defaults[k]))return;
+    if(transforms[k])v=transforms[k].to(v);
+    out[map[k]]=v;
+  });
+  var zz={};
+  Object.keys(obj).forEach(function(k){if(!known[k])zz[k]=obj[k];});
+  if(Object.keys(zz).length)out.zz=zz;
+  if(abs.length)out.abs=abs;
+  return out;
+}
+function llExpandObj(compact,map,defaults,transforms){
+  compact=compact||{};defaults=defaults||{};transforms=transforms||{};
+  var out={},abs=compact.abs||[];
+  Object.keys(map).forEach(function(k){
+    if(abs.indexOf(k)>=0)return;
+    var sk=map[k];
+    if(sk in compact){
+      var v=compact[sk];
+      if(transforms[k])v=transforms[k].from(v);
+      out[k]=v;
+    }else if(k in defaults)out[k]=llClone(defaults[k]);
+  });
+  if(compact.zz)Object.keys(compact.zz).forEach(function(k){
+    out[k]=compact.zz[k];});
+  return out;
+}
+var LL_IDENTITY_MAP={identityId:"i",display:"d",org:"o",color:"c",
+  username:"u",publicKeyJwk:"pk",keyFingerprint:"kf",keyId:"ki",
+  encPublicKeyJwk:"ep",encKeyFingerprint:"ef",encKeyId:"ei"};
+var LL_JWK_MAP={kty:"k",crv:"c",x:"x",y:"y"};
+function llCompactJwk(jwk){
+  if(!jwk||typeof jwk!=="object")return jwk==null?null:jwk;
+  return llCompactObj(jwk,LL_JWK_MAP,{kty:"EC",crv:"P-256"},{});
+}
+function llExpandJwk(c){
+  if(!c||typeof c!=="object")return c==null?null:c;
+  return llExpandObj(c,LL_JWK_MAP,{kty:"EC",crv:"P-256"},{});
+}
+function llCompactIdentity(id){
+  if(!id||typeof id!=="object")return id==null?null:id;
+  return llCompactObj(id,LL_IDENTITY_MAP,{org:"",username:""},{
+    identityId:{to:llUuidToCompact,from:llUuidFromCompact},
+    color:{to:llColorToCompact,from:llColorFromCompact},
+    keyId:{to:llUuidToCompact,from:llUuidFromCompact},
+    encKeyId:{to:llUuidToCompact,from:llUuidFromCompact},
+    publicKeyJwk:{to:llCompactJwk,from:llExpandJwk},
+    encPublicKeyJwk:{to:llCompactJwk,from:llExpandJwk}});
+}
+function llExpandIdentity(c){
+  if(!c||typeof c!=="object")return c==null?null:c;
+  return llExpandObj(c,LL_IDENTITY_MAP,{org:"",username:""},{
+    identityId:{to:llUuidToCompact,from:llUuidFromCompact},
+    color:{to:llColorToCompact,from:llColorFromCompact},
+    keyId:{to:llUuidToCompact,from:llUuidFromCompact},
+    encKeyId:{to:llUuidToCompact,from:llUuidFromCompact},
+    publicKeyJwk:{to:llCompactJwk,from:llExpandJwk},
+    encPublicKeyJwk:{to:llCompactJwk,from:llExpandJwk}});
+}
+var LL_SIG_MAP={algo:"a",keyId:"k",fingerprint:"f",publicKeyJwk:"pk",
+  value:"v",signedAt:"at",meaning:"m"};
+function llCompactSignature(sig){
+  if(!sig||typeof sig!=="object")return sig==null?null:sig;
+  /* fingerprint 可由公鑰推導、keyId 驗證不需要，QR 省略以省容量；
+     簽章本體（value+publicKeyJwk）完整保留，驗簽不受影響 */
+  var c=llClone(sig);delete c.fingerprint;delete c.keyId;
+  var out=llCompactObj(c,LL_SIG_MAP,
+    {algo:"ECDSA-P256-SHA256",meaning:"LiveLab protocol 任務輸出"},{
+    publicKeyJwk:{to:llCompactJwk,from:llExpandJwk},
+    signedAt:{to:llIsoToCompact,from:llIsoFromCompact},
+    value:{to:llB64ToB64Url,from:llB64UrlToB64}});
+  if(out.abs)out.abs=out.abs.filter(function(k){
+    return k!=="fingerprint"&&k!=="keyId";});
+  if(out.abs&&!out.abs.length)delete out.abs;
+  return out;
+}
+function llExpandSignature(c){
+  if(!c||typeof c!=="object")return c==null?null:c;
+  return llExpandObj(c,LL_SIG_MAP,
+    {algo:"ECDSA-P256-SHA256",meaning:"LiveLab protocol 任務輸出"},{
+    publicKeyJwk:{to:llCompactJwk,from:llExpandJwk},
+    signedAt:{to:llIsoToCompact,from:llIsoFromCompact},
+    value:{to:llB64ToB64Url,from:llB64UrlToB64}});
+}
+var LL_FIELD_MAP={id:"i",fieldId:"d",name:"n",type:"y",unit:"u",
+  theory:"t",tolerancePct:"p",required:"q"};
+var LL_FIELD_TYPE_CODES={number:"n",text:"t",lot:"l",check:"c"};
+function llFieldTypeToCompact(v){return LL_FIELD_TYPE_CODES[v]||("~"+llStr(v));}
+function llFieldTypeFromCompact(v){
+  var s=llStr(v);
+  if(s.charAt(0)==="~")return s.slice(1);
+  var hit=Object.keys(LL_FIELD_TYPE_CODES).filter(function(k){
+    return LL_FIELD_TYPE_CODES[k]===s;})[0];
+  return hit||s;
+}
+function llCompactField(f,stepId){
+  var defaults={unit:"",theory:"",tolerancePct:null,required:false};
+  if(f&&f.fieldId===stepId+"-"+f.id)defaults.fieldId=f.fieldId;
+  return llCompactObj(f,LL_FIELD_MAP,defaults,{
+    type:{to:llFieldTypeToCompact,from:llFieldTypeFromCompact}});
+}
+function llExpandField(c,stepId){
+  var defaults={unit:"",theory:"",tolerancePct:null,required:false};
+  var f=llExpandObj(c,LL_FIELD_MAP,defaults,{
+    type:{to:llFieldTypeToCompact,from:llFieldTypeFromCompact}});
+  if(!("fieldId" in f)&&!(c.abs||[]).includes("fieldId"))
+    f.fieldId=stepId+"-"+f.id;
+  return f;
+}
+var LL_STEP_MAP={stepId:"i",order:"o",text:"x",fields:"f",timer:"tm"};
+function llCompactStep(st,index){
+  var defaults={order:index+1,timer:{enabled:false,plannedSec:0}};
+  return llCompactObj(st,LL_STEP_MAP,defaults,{
+    fields:{to:function(fields){
+        return (fields||[]).map(function(f){
+          return llCompactField(f,st.stepId);});},
+      from:function(fields){
+        return (fields||[]).map(function(c){
+          return llExpandField(c,st.stepId);});}},
+    timer:{to:function(t){
+        t=t||{};return [t.enabled?1:0,t.plannedSec||0];},
+      from:function(a){
+        if(!Array.isArray(a))return a;
+        return {enabled:!!a[0],plannedSec:a[1]||0};}}});
+}
+function llExpandStep(c,index){
+  var stepId=c&&c.i;
+  return llExpandObj(c,LL_STEP_MAP,
+    {order:index+1,timer:{enabled:false,plannedSec:0}},{
+    fields:{to:function(fields){return fields;},
+      from:function(fields){
+        return (fields||[]).map(function(fc){
+          return llExpandField(fc,stepId);});}},
+    timer:{to:function(t){return t;},
+      from:function(a){
+        if(!Array.isArray(a))return a;
+        return {enabled:!!a[0],plannedSec:a[1]||0};}}});
+}
+var LL_PROTOCOL_MAP={format:"F",packageType:"P",formatVersion:"V",
+  appVersion:"A",packageId:"g",protocolId:"p",runId:"r",
+  experimentId:"e",experimentCode:"c",title:"t",templateKey:"k",
+  sample:"s",treatment:"tr",dose:"d",purpose:"pu",materials:"m",
+  stepsText:"st",keyParams:"kp",checklist:"cl",createdAt:"ca",
+  createdBy:"cb",exporter:"ex",signatureScope:"sc",contentHash:"ch",
+  contentHashAlgo:"ha",signature:"sg",qrLite:"ql",fullContentHash:"fh"};
+var LL_PROTOCOL_DEFAULTS={format:"DCWL",packageType:"protocol",
+  experimentCode:"",templateKey:"",sample:"",treatment:"",dose:"",
+  purpose:"",materials:"",stepsText:"",keyParams:"",createdBy:"",
+  exporter:null,contentHashAlgo:"SHA-256",qrLite:false,fullContentHash:""};
+function llProtocolCompact(pkg){
+  return llCompactObj(pkg,LL_PROTOCOL_MAP,LL_PROTOCOL_DEFAULTS,{
+    packageId:{to:llUuidToCompact,from:llUuidFromCompact},
+    protocolId:{to:llUuidToCompact,from:llUuidFromCompact},
+    runId:{to:llUuidToCompact,from:llUuidFromCompact},
+    checklist:{to:function(steps){
+        return (steps||[]).map(function(st,i){return llCompactStep(st,i);});},
+      from:function(steps){
+        return (steps||[]).map(function(c,i){return llExpandStep(c,i);});}},
+    createdAt:{to:llIsoToCompact,from:llIsoFromCompact},
+    exporter:{to:llCompactIdentity,from:llExpandIdentity},
+    contentHash:{to:llHashToCompact,from:llHashFromCompact},
+    fullContentHash:{to:llHashToCompact,from:llHashFromCompact},
+    signature:{to:llCompactSignature,from:llExpandSignature}});
+}
+function llProtocolExpand(compact){
+  return llExpandObj(compact,LL_PROTOCOL_MAP,LL_PROTOCOL_DEFAULTS,{
+    packageId:{to:llUuidToCompact,from:llUuidFromCompact},
+    protocolId:{to:llUuidToCompact,from:llUuidFromCompact},
+    runId:{to:llUuidToCompact,from:llUuidFromCompact},
+    checklist:{to:function(steps){return steps;},
+      from:function(steps){
+        return (steps||[]).map(function(c,i){return llExpandStep(c,i);});}},
+    createdAt:{to:llIsoToCompact,from:llIsoFromCompact},
+    exporter:{to:llCompactIdentity,from:llExpandIdentity},
+    contentHash:{to:llHashToCompact,from:llHashFromCompact},
+    fullContentHash:{to:llHashToCompact,from:llHashFromCompact},
+    signature:{to:llCompactSignature,from:llExpandSignature}});
+}
+function llStreamToBytes(stream){
+  return new Response(stream).arrayBuffer().then(function(buf){
+    return new Uint8Array(buf);});
+}
+function llDeflateBytes(bytes){
+  if(typeof CompressionStream==="undefined")return Promise.resolve(null);
+  try{
+    var cs=new CompressionStream("deflate-raw");
+    var writer=cs.writable.getWriter();
+    writer.write(bytes);writer.close();
+    return llStreamToBytes(cs.readable).catch(function(){return null;});
+  }catch(e){return Promise.resolve(null);}
+}
+function llInflateBytes(bytes){
+  if(typeof DecompressionStream==="undefined")
+    return Promise.reject(new Error("此瀏覽器不支援 DecompressionStream，"
+      +"無法解壓 QR 內容，請改傳 .protocol.dcwl 檔案匯入"));
+  var ds=new DecompressionStream("deflate-raw");
+  var writer=ds.writable.getWriter();
+  writer.write(bytes);writer.close();
+  return llStreamToBytes(ds.readable);
+}
+/* 編碼完整 protocol 為 QR 文字。回傳 {text,bytes,compressed,capacity,fits} */
+function llQrEncodeProtocol(pkg){
+  var json=JSON.stringify(llProtocolCompact(pkg));
+  var plain=LL_QR_PREFIX+"J"+json;
+  var plainBytes=new TextEncoder().encode(plain).length;
+  return llDeflateBytes(new TextEncoder().encode(json)).then(function(comp){
+    var text=plain,compressed=false;
+    if(comp){
+      var z=LL_QR_PREFIX+"Z."+llBytesToB64Url(comp);
+      if(new TextEncoder().encode(z).length<plainBytes){
+        text=z;compressed=true;}
+    }
+    var bytes=new TextEncoder().encode(text).length;
+    var capacity=llQrCapacityBytes();
+    return {text:text,bytes:bytes,compressed:compressed,
+      capacity:capacity,fits:bytes<=capacity};
+  });
+}
+/* 解碼 QR 文字（或精簡 JSON）還原完整 protocol 物件；驗簽由呼叫端做。 */
+function llQrDecodeProtocol(text){
+  var s=llStr(text).trim();
+  if(s.indexOf(LL_QR_PREFIX+"Z.")===0){
+    var comp;
+    try{comp=llB64UrlToBytes(s.slice(LL_QR_PREFIX.length+2));}
+    catch(e){return Promise.reject(new Error("QR 內容 base64 解碼失敗"));}
+    return llInflateBytes(comp).then(function(bytes){
+      return llProtocolExpand(JSON.parse(new TextDecoder().decode(bytes)));
+    });
+  }
+  if(s.indexOf(LL_QR_PREFIX+"J")===0){
+    try{
+      return Promise.resolve(llProtocolExpand(
+        JSON.parse(s.slice(LL_QR_PREFIX.length+1))));
+    }catch(e){return Promise.reject(new Error("QR 內容 JSON 解析失敗"));}
+  }
+  return Promise.reject(new Error("不是 LiveLab QR 內容（應以 "+LL_QR_PREFIX+" 開頭）"));
+}
+function llIsQrProtocolText(text){
+  return llStr(text).trim().indexOf(LL_QR_PREFIX)===0;
+}
+
+/* v3.7.3 手機橋接：QR 網址格式 = LiveLab 頁面網址 + "#" + 資料。
+   資料放在 URL fragment（# 之後），瀏覽器不會把 fragment 送到伺服器，
+   Pages/主機只提供空白表單頁；解碼與驗簽都在手機本機。 */
+function llNormalizeLiveLabUrl(url){
+  var s=llStr(url).trim();
+  if(!s)return "";
+  /* 去掉使用者誤貼的舊 fragment/query，避免資料疊加 */
+  var hashAt=s.indexOf("#");if(hashAt>=0)s=s.slice(0,hashAt);
+  if(!/^https?:\/\/[^\s]+$/i.test(s))return null;
+  return s;
+}
+function llBuildQrText(dataText,pageUrl){
+  var capacity=llQrCapacityBytes();
+  var normalized=llNormalizeLiveLabUrl(pageUrl);
+  var text=llStr(dataText),urlMode=false,urlBytes=0;
+  if(normalized){
+    /* fragment 內容 percent-encode：SLL1Z 的 base64url 幾乎不膨脹，
+       SLL1J 的 JSON 特殊字元（含 #）也不會破壞網址結構 */
+    text=normalized+"#"+encodeURIComponent(llStr(dataText));
+    urlMode=true;
+    urlBytes=new TextEncoder().encode(normalized+"#").length;
+  }
+  var bytes=new TextEncoder().encode(text).length;
+  return {text:text,bytes:bytes,capacity:capacity,fits:bytes<=capacity,
+    urlMode:urlMode,pageUrl:normalized||"",urlBytes:urlBytes,
+    dataBytes:new TextEncoder().encode(llStr(dataText)).length,
+    urlValid:normalized!==null};
+}
+/* 從 location.hash 或貼上的完整網址取出 SLL1 資料；無資料回 "" */
+function llExtractQrFromFragment(hashOrUrl){
+  var s=llStr(hashOrUrl).trim();
+  if(!s)return "";
+  var hashAt=s.indexOf("#");
+  var frag=hashAt>=0?s.slice(hashAt+1):s;
+  if(frag.charAt(0)==="/")frag=frag.slice(1);
+  try{frag=decodeURIComponent(frag);}catch(e){/* 已是原文就照用 */}
+  frag=frag.trim();
+  return llIsQrProtocolText(frag)?frag:"";
+}
+
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+var LS_KEY="scilinear-livelab-v1";
+/* v3.7.3 R8：草稿以 runId 分存於同一 storage key（不改 key）；
+   state 為目前 active 草稿 {protocol,run,checks}（store 內參照）。 */
+var store=llDraftStoreNormalize(null);
+var state=null;
+var pendingImport=null;
+function syncState(){
+  state=(store.activeRunId&&store.drafts[store.activeRunId])
+    ?store.drafts[store.activeRunId]:null;
+  return state;
+}
+function saveLocal(opts){
+  opts=opts||{};
+  if(state&&opts.touch!==false)state.updatedAt=new Date().toISOString();
+  var payload={version:2,activeRunId:store.activeRunId,drafts:store.drafts,
+    protocol:state?state.protocol:null,run:state?state.run:null,
+    checks:state?state.checks||[]:[]};
+  try{localStorage.setItem(LS_KEY,JSON.stringify(payload));}
+  catch(e){
+    document.querySelector("#importMsg").innerHTML='<div class="err">本機暫存失敗（空間不足？照片太多），請先匯出 .run.dcwl。</div>';
+  }
+  renderDraftList();
+}
+function loadLocal(){
+  try{
+    var r=localStorage.getItem(LS_KEY);
+    store=llDraftStoreNormalize(r?JSON.parse(r):null);
+  }catch(e){store=llDraftStoreNormalize(null);}
+  syncState();
+  return state;
+}
+function setActive(runId){
+  if(store.drafts[runId])store.activeRunId=runId;
+  syncState();
+}
+function newRun(pkg){
+  var fieldUnits={};
+  (pkg.checklist||[]).forEach(function(st){
+    (st.fields||[]).forEach(function(f){fieldUnits[f.fieldId]=f.unit||"";});
+  });
+  return {format:"DCWL",packageType:"run",formatVersion:pkg.formatVersion||3,
+    protocolFormatVersion:pkg.formatVersion||null,appVersion:"3.7.3",
+    protocolId:pkg.protocolId,runId:pkg.runId,experimentId:pkg.experimentId,
+    experimentCode:pkg.experimentCode||"",title:pkg.title||"",
+    sample:pkg.sample||"",fieldUnits:fieldUnits,
+    protocolHash:pkg.contentHash||"",protocolSignature:pkg.signature||null,
+    protocolSnapshot:pkg,operator:"",startedAt:new Date().toISOString(),
+    finishedAt:"",steps:(pkg.checklist||[]).map(function(st){
+      return {stepId:st.stepId,done:false,values:{},anomaly:"",timerEvents:[]};}),
+    photos:[]};
+}
+function addDraft(pkg,checks){
+  store.drafts[pkg.runId]={protocol:pkg,run:newRun(pkg),checks:checks,
+    updatedAt:new Date().toISOString(),exportedAt:""};
+  store.activeRunId=pkg.runId;
+  syncState();saveLocal({touch:false});render();
+}
+function draftLabel(d){
+  return (d.protocol.title||"未命名任務")+"（runId "
+    +String(d.run.runId).slice(0,8)+"…）";
+}
+function renderDraftList(){
+  var box=document.querySelector("#draftList");
+  if(!box)return;
+  var ids=Object.keys(store.drafts);
+  if(!ids.length){box.innerHTML="";return;}
+  box.innerHTML='<div class="note"><b>本機草稿（以 runId 分存）</b>'
+    +ids.map(function(rid){
+      var d=store.drafts[rid];
+      var status=llDraftIsUnexported(d)?"未匯出"
+        :(llRunHasContent(d.run)?"已匯出":"未填寫");
+      return '<div style="margin:8px 0">'+esc(draftLabel(d))
+        +(rid===store.activeRunId?" · 目前任務":"")
+        +' · '+status
+        +(d.updatedAt?" · 更新 "+esc(String(d.updatedAt).slice(0,16).replace("T"," ")):"")
+        +'<br><button class="btn ghost" data-draft-resume="'+esc(rid)+'">繼續</button>'
+        +'<button class="btn ghost" data-draft-export="'+esc(rid)+'">匯出 .run.dcwl</button>'
+        +'<button class="btn ghost" data-draft-delete="'+esc(rid)+'">刪除草稿</button></div>';
+    }).join("")+"</div>";
+}
+function showImportMsg(html){
+  document.querySelector("#importMsg").innerHTML=html;
+}
+async function importProtocolObject(pkg){
+  var bad=llValidateProtocol(pkg);if(bad)throw new Error(bad);
+  var verify=await llVerifyProtocolPackage(pkg);
+  var decision=llProtocolImportDecision(verify,false);
+  if(decision.needsConfirm){
+    var ok=confirm("此 protocol 有驗證警告，確認後才匯入：\n"
+      +verify.warnings.map(function(c){return "・"+c.label;}).join("\n")
+      +"\n\n按「確定」明示接受上述警告並匯入；按「取消」不匯入。");
+    decision=llProtocolImportDecision(verify,ok);
+    if(!ok)throw new Error("已取消匯入（未明示確認驗證警告）");
+  }
+  if(!decision.allowed)throw new Error(decision.reason);
+  /* R8：有未匯出草稿時不得靜默覆蓋，先提示保留/另存/放棄 */
+  var unexported=llUnexportedDrafts(store);
+  if(unexported.length){
+    pendingImport={pkg:pkg,checks:verify.checks};
+    showImportMsg('<div class="err"><b>有未匯出草稿，匯入新任務前請選擇：</b><br>'
+      +unexported.map(function(d){return "・"+esc(draftLabel(d));}).join("<br>")
+      +'<br><button class="btn" id="llConflictKeep">保留草稿並匯入新任務</button>'
+      +'<button class="btn ghost" id="llConflictSaveAs">另存草稿為 .run.dcwl 後匯入</button>'
+      +'<button class="btn ghost" id="llConflictDiscard">放棄未匯出草稿並匯入</button>'
+      +'<button class="btn ghost" id="llConflictCancel">取消匯入</button></div>');
+    bindConflictButtons(unexported);
+    return {pending:true};
+  }
+  addDraft(pkg,verify.checks);
+  return {pending:false};
+}
+function bindConflictButtons(unexported){
+  var finish=function(msg){
+    pendingImport=null;showImportMsg('<div class="note">'+esc(msg)+"</div>");};
+  document.querySelector("#llConflictKeep").addEventListener("click",function(){
+    var p=pendingImport;
+    if(store.drafts[p.pkg.runId]
+        &&llDraftIsUnexported(store.drafts[p.pkg.runId])){
+      /* 同 runId 重新匯入：保留既有草稿，不以空白 run 覆寫 */
+      setActive(p.pkg.runId);saveLocal({touch:false});render();
+      finish("已保留既有草稿並切換到該任務，未覆寫填寫內容。");
+    }else{
+      addDraft(p.pkg,p.checks);
+      finish("未匯出草稿已保留（可由上方草稿清單切換），新任務已匯入。");
+    }
+    pendingImport=null;
+  });
+  document.querySelector("#llConflictSaveAs").addEventListener("click",async function(){
+    var p=pendingImport;
+    try{
+      for(var i=0;i<unexported.length;i++)
+        await exportDraftRun(unexported[i]);
+      unexported.forEach(function(d){delete store.drafts[d.run.runId];});
+      addDraft(p.pkg,p.checks);
+      finish("舊草稿已另存為 .run.dcwl，新任務已匯入。");
+    }catch(e){
+      showImportMsg('<div class="err">另存草稿失敗，未匯入新任務：'
+        +esc(e.message||e)+"</div>");
+    }
+    pendingImport=null;
+  });
+  document.querySelector("#llConflictDiscard").addEventListener("click",function(){
+    var p=pendingImport;
+    unexported.forEach(function(d){delete store.drafts[d.run.runId];});
+    addDraft(p.pkg,p.checks);
+    finish("已放棄未匯出草稿，新任務已匯入。");
+    pendingImport=null;
+  });
+  document.querySelector("#llConflictCancel").addEventListener("click",function(){
+    pendingImport=null;
+    showImportMsg('<div class="note">已取消匯入，草稿未變動。</div>');
+  });
+}
+async function importProtocolText(text){
+  var pkg;
+  var frag=llExtractQrFromFragment(text);
+  if(frag){
+    pkg=await llQrDecodeProtocol(frag);
+  }else if(llIsQrProtocolText(text)){
+    pkg=await llQrDecodeProtocol(text);
+  }else{
+    try{pkg=JSON.parse(text);}catch(e){throw new Error("JSON 解析失敗");}
+  }
+  return importProtocolObject(pkg);
+}
+function stepRun(stepId){return state.run.steps.filter(function(s){return s.stepId===stepId;})[0];}
+function render(){
+  var box=document.querySelector("#task");
+  if(!state){box.innerHTML="";renderDraftList();return;}
+  var pkg=state.protocol,run=state.run;
+  var html='<div class="card"><h2>'+esc(pkg.title)+'</h2>'
+    +'<p class="sub">'+esc(pkg.experimentCode||"")+" · runId "+esc(pkg.runId.slice(0,8))+"…"
+    +(pkg.sample?"<br>樣本："+esc(pkg.sample):"")
+    +(pkg.treatment?"<br>處理："+esc(pkg.treatment):"")
+    +(pkg.dose?"<br>濃度/劑量："+esc(pkg.dose):"")+"</p>"
+    +'<div class="note">驗證：'+(state.checks||[]).map(function(c){
+        return esc(c.label)+(c.ok===true?" ✓":c.ok===false?" ✗":" ⚠");}).join("；")+"</div>"
+    +'<div class="field"><label>操作者姓名</label>'
+    +'<input type="text" id="operator" value="'+esc(run.operator)+'" placeholder="現場操作者"></div></div>';
+  (pkg.checklist||[]).forEach(function(st){
+    var rs=stepRun(st.stepId);
+    html+='<div class="card'+(rs.done?" done":"")+'" data-step="'+esc(st.stepId)+'">'
+      +'<div class="step-head"><input type="checkbox" data-done '+(rs.done?"checked":"")
+      +' aria-label="完成此步驟"><div class="step-text"><b>'+esc(st.order)+".</b> "
+      +esc(st.text)+"</div></div>";
+    (st.fields||[]).forEach(function(f){
+      var val=rs.values[f.fieldId]==null?"":rs.values[f.fieldId];
+      var dev=llDeviation(f,val);
+      html+='<div class="field"><label>'+esc(f.name)
+        +(f.theory?' <span class="theory">理論值 '+esc(f.theory)+" "+esc(f.unit)
+          +(f.tolerancePct!=null?"（容許 ±"+esc(f.tolerancePct)+"%）":"")+"</span>":"")
+        +"</label>";
+      if(f.type==="check"){
+        html+='<input type="checkbox" data-field="'+esc(f.fieldId)+'" '
+          +(val==="true"||val===true?"checked":"")+' style="width:24px;height:24px;accent-color:var(--teal)">';
+      }else{
+        html+='<input type="'+(f.type==="number"?"number":"text")+'" '
+          +(f.type==="number"?'step="any" inputmode="decimal" ':"")
+          +'data-field="'+esc(f.fieldId)+'" value="'+esc(val)+'" placeholder="實際值'
+          +(f.unit?"（"+esc(f.unit)+"）":"")+'">';
+      }
+      if(dev.over)html+='<div class="over">⚠ 偏差 '+(isFinite(dev.pct)?dev.pct.toFixed(1)+"%":"∞")
+        +"，超出容許 ±"+esc(f.tolerancePct)+"%</div>";
+      html+="</div>";
+    });
+    if(st.timer&&st.timer.enabled&&st.timer.plannedSec>0){
+      var te=llTimerElapsed(rs.timerEvents,Date.now());
+      html+='<div class="field"><label>計時（預計 '+llFmtDuration(st.timer.plannedSec||0)
+        +'）</label><div class="timer" data-timer-display>'+llFmtDuration(te.elapsedSec)
+        +'</div><div>'
+        +'<button class="btn" data-timer="start" '+(te.state==="running"||te.state==="finished"?"disabled":"")+">開始</button>"
+        +'<button class="btn ghost" data-timer="pause" '+(te.state!=="running"?"disabled":"")+">暫停</button>"
+        +'<button class="btn ghost" data-timer="resume" '+(te.state!=="paused"?"disabled":"")+">恢復</button>"
+        +'<button class="btn ghost" data-timer="finish" '+(te.state==="idle"||te.state==="finished"?"disabled":"")+">結束</button>"
+        +"</div></div>";
+    }
+    html+='<div class="field"><label>異常備註（選填）</label>'
+      +'<textarea data-anomaly rows="2" placeholder="如：溫度偏高、灑出、儀器異常…">'
+      +esc(rs.anomaly)+"</textarea></div>"
+      +'<label class="btn ghost">拍照/加照片<input type="file" accept="image/*" capture="environment" data-photo hidden></label>'
+      +'<div data-photos>'+(run.photos||[]).filter(function(p){return p.stepId===st.stepId;})
+        .map(function(p){
+          return '<div><img class="thumb" src="'+esc(p.dataUrl)+'" alt="現場照片">'
+            +'<div class="sub">'+esc(p.originalName||p.name||"照片")
+            +" · 原始格式 "+esc(p.originalType||"未記錄")
+            +(p.transcoded?" · 已轉碼為 "+esc(p.storedType||"")
+              +"（"+esc(p.transcodeReason||"")+"）":" · 保留原始格式")
+            +"</div></div>";}).join("")
+      +"</div></div>";
+  });
+  html+='<div class="card"><h2>完成並匯出</h2>'
+    +'<p class="sub">匯出 .run.dcwl 傳回主系統匯入對帳（理論 vs 實際偏差、計時、異常、照片）。</p>'
+    +'<button class="btn" id="exportRun">匯出 .run.dcwl</button>'
+    +'<button class="btn ghost" id="clearTask">清除本機任務</button></div>';
+  box.innerHTML=html;
+  bind();
+}
+function bind(){
+  var op=document.querySelector("#operator");
+  if(op)op.addEventListener("input",function(){state.run.operator=op.value;saveLocal();});
+  document.querySelectorAll("[data-step]").forEach(function(card){
+    var stepId=card.dataset.step,rs=stepRun(stepId);
+    card.querySelector("[data-done]").addEventListener("change",function(ev){
+      rs.done=ev.target.checked;saveLocal();render();});
+    card.querySelectorAll("[data-field]").forEach(function(input){
+      input.addEventListener("change",function(){
+        rs.values[input.dataset.field]=input.type==="checkbox"
+          ?String(input.checked):input.value;
+        saveLocal();render();});});
+    var an=card.querySelector("[data-anomaly]");
+    an.addEventListener("input",function(){rs.anomaly=an.value;saveLocal();});
+    card.querySelectorAll("[data-timer]").forEach(function(btn){
+      btn.addEventListener("click",function(){
+        rs.timerEvents.push({type:btn.dataset.timer,at:new Date().toISOString()});
+        saveLocal();render();});});
+    var ph=card.querySelector("[data-photo]");
+    ph.addEventListener("change",function(){
+      var f=ph.files&&ph.files[0];if(!f)return;
+      processPhoto(f).then(function(meta){
+        meta.stepId=stepId;meta.at=new Date().toISOString();
+        state.run.photos.push(meta);
+        saveLocal();render();
+      }).catch(function(e){alert("照片處理失敗："+e.message);});});
+  });
+  document.querySelector("#exportRun").addEventListener("click",function(){
+    exportDraftRun(state).then(function(){
+      showImportMsg('<div class="note">.run.dcwl 已匯出，草稿標記為已匯出（仍保留在本機，可由草稿清單刪除）。</div>');
+    }).catch(function(e){alert("匯出失敗："+e.message);});
+  });
+  document.querySelector("#clearTask").addEventListener("click",function(){
+    if(confirm("清除目前任務草稿？未匯出的填寫會消失（其他 runId 草稿不受影響）。")){
+      var rid=state.run.runId;
+      delete store.drafts[rid];
+      var ids=Object.keys(store.drafts);
+      store.activeRunId=ids.length?ids[ids.length-1]:"";
+      syncState();saveLocal({touch:false});render();
+      document.querySelector("#resumeBtn").hidden=!state;
+    }});
+}
+/* R7：保留原始格式資訊；尺寸未超上限保留原始位元組，PNG 縮放仍輸出
+   PNG 並標示 transcoded/原因，PNG 過大才轉 JPEG 並標示。 */
+function processPhoto(file){
+  return new Promise(function(resolve,reject){
+    var url=URL.createObjectURL(file),img=new Image();
+    img.onload=function(){
+      var plan=llPhotoStorePlan(file.type,img.width,img.height);
+      var base={name:file.name||"photo",originalName:file.name||"photo",
+        originalType:file.type||"",originalSize:file.size||0,
+        originalWidth:img.width,originalHeight:img.height};
+      if(plan.preserveOriginal){
+        var reader=new FileReader();
+        reader.onload=function(){
+          URL.revokeObjectURL(url);
+          base.dataUrl=String(reader.result);
+          base.storedType=base.originalType;
+          base.transcoded=false;base.transcodeReason="";
+          base.storedSize=file.size||0;
+          resolve(base);
+        };
+        reader.onerror=function(){
+          URL.revokeObjectURL(url);reject(new Error("無法讀取照片原檔"));};
+        reader.readAsDataURL(file);
+        return;
+      }
+      var cv=document.createElement("canvas");
+      cv.width=Math.max(1,Math.round(img.width*plan.scale));
+      cv.height=Math.max(1,Math.round(img.height*plan.scale));
+      cv.getContext("2d").drawImage(img,0,0,cv.width,cv.height);
+      URL.revokeObjectURL(url);
+      var dataUrl=plan.outputType==="image/jpeg"
+        ?cv.toDataURL("image/jpeg",0.85):cv.toDataURL(plan.outputType);
+      base.storedType=plan.outputType;
+      base.transcoded=true;base.transcodeReason=plan.reason;
+      if(plan.outputType==="image/png"
+          &&dataUrl.length>LL_PHOTO_PNG_MAX_DATAURL){
+        dataUrl=cv.toDataURL("image/jpeg",0.85);
+        base.storedType="image/jpeg";
+        base.transcodeReason=plan.reason+"；縮放後 PNG 仍過大（約 "
+          +Math.round(dataUrl.length*3/4/1048576*10)/10
+          +" MB），改轉 JPEG 以免本機暫存爆滿";
+      }
+      base.dataUrl=dataUrl;
+      base.storedSize=Math.round(dataUrl.length*3/4);
+      resolve(base);
+    };
+    img.onerror=function(){URL.revokeObjectURL(url);
+      reject(new Error("無法讀取照片（格式可能不支援，如 HEIC，請先轉 JPG/PNG）"));};
+    img.src=url;});
+}
+async function exportDraftRun(draft){
+  if(!draft)throw new Error("沒有可匯出的草稿");
+  if(!draft.run.finishedAt)draft.run.finishedAt=new Date().toISOString();
+  var out=JSON.parse(JSON.stringify(draft.run));
+  delete out.contentHash;delete out.contentHashAlgo;
+  out.contentHash=await llSha256Hex(llCanonical(out));
+  out.contentHashAlgo="SHA-256";
+  var blob=new Blob([JSON.stringify(out,null,2)],{type:"application/json"});
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="LiveLab-"+String(out.title||"run").replace(/[\\/:*?"<>|\s]+/g,"-").slice(0,40)
+    +"-"+new Date().toISOString().slice(0,10)+".run.dcwl";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},3000);
+  draft.exportedAt=new Date().toISOString();
+  draft.updatedAt=draft.exportedAt;
+  saveLocal({touch:false});
+  return out;
+}
+function handleImportResult(res){
+  if(res&&res.pending)return; /* 衝突提示已顯示，等待使用者選擇 */
+  showImportMsg('<div class="note">protocol 已匯入並通過驗證，開始填寫。</div>');
+}
+document.querySelector("#protoFile").addEventListener("change",function(ev){
+  var f=ev.target.files&&ev.target.files[0];ev.target.value="";if(!f)return;
+  f.text().then(importProtocolText).then(handleImportResult).catch(function(e){
+    showImportMsg('<div class="err">匯入失敗：'+esc(e.message)+"</div>");});
+});
+document.querySelector("#qrPasteBtn").addEventListener("click",function(){
+  var text=document.querySelector("#qrPaste").value;
+  if(!text.trim()){
+    showImportMsg('<div class="err">請先貼上 QR 內容。</div>');return;}
+  importProtocolText(text).then(handleImportResult).catch(function(e){
+    showImportMsg('<div class="err">QR 內容匯入失敗：'+esc(e.message)+"</div>");});
+});
+document.querySelector("#draftList").addEventListener("click",function(ev){
+  var resume=ev.target.closest?ev.target.closest("[data-draft-resume]"):null;
+  var exp=ev.target.closest?ev.target.closest("[data-draft-export]"):null;
+  var del=ev.target.closest?ev.target.closest("[data-draft-delete]"):null;
+  if(resume){
+    setActive(resume.dataset.draftResume);
+    saveLocal({touch:false});render();
+    showImportMsg('<div class="note">已切換到草稿任務。</div>');
+  }else if(exp){
+    var d=store.drafts[exp.dataset.draftExport];
+    exportDraftRun(d).then(function(){
+      showImportMsg('<div class="note">草稿 .run.dcwl 已匯出。</div>');
+    }).catch(function(e){
+      showImportMsg('<div class="err">匯出失敗：'+esc(e.message)+"</div>");});
+  }else if(del){
+    var rid=del.dataset.draftDelete;
+    var dd=store.drafts[rid];
+    if(dd&&confirm("刪除草稿「"+draftLabel(dd)+"」？未匯出填寫會消失。")){
+      delete store.drafts[rid];
+      if(store.activeRunId===rid){
+        var ids=Object.keys(store.drafts);
+        store.activeRunId=ids.length?ids[ids.length-1]:"";
+        syncState();render();
+      }
+      saveLocal({touch:false});
+      document.querySelector("#resumeBtn").hidden=!state;
+    }
+  }
+});
+var saved=loadLocal();
+renderDraftList();
+if(saved){
+  var rb=document.querySelector("#resumeBtn");rb.hidden=false;
+  rb.addEventListener("click",function(){render();});
+}
+/* v3.7.3：URL fragment 自動匯入（QR 網址掃描直接開頁）。
+   讀到資料後立刻清除 hash，避免重整重複匯入；草稿衝突邏輯同手動匯入。
+   失敗時把原文放回貼上框，使用者可修正後重試，不遺失任務。 */
+function importFromFragment(){
+  var text=llExtractQrFromFragment(location.hash||"");
+  if(!text)return false;
+  try{history.replaceState(null,"",location.pathname+location.search);}
+  catch(e){location.hash="";}
+  showImportMsg('<div class="note">已從 QR 網址讀到任務，驗證匯入中…</div>');
+  importProtocolText(text).then(handleImportResult).catch(function(e){
+    document.querySelector("#qrPaste").value=text;
+    showImportMsg('<div class="err">QR 網址匯入失敗：'+esc(e.message)
+      +'（原文已放回上方貼上框，可重試或改傳 .protocol.dcwl）</div>');
+  });
+  return true;
+}
+window.addEventListener("hashchange",importFromFragment);
+importFromFragment();
+/* v3.7.3 PWA：加入主畫面提示 + service worker（需同目錄 sw.js，
+   且 https 或 localhost 才可註冊；file:// 與區網 http 自動略過，
+   離線填寫本身不依賴 SW，草稿在 localStorage）。 */
+(function(){
+  var hint=document.querySelector("#installHint");
+  var standalone=window.matchMedia
+    &&window.matchMedia("(display-mode: standalone)").matches
+    ||window.navigator.standalone===true;
+  var deferred=null;
+  window.addEventListener("beforeinstallprompt",function(ev){
+    ev.preventDefault();deferred=ev;
+    if(hint&&!standalone)hint.innerHTML='<div class="note">可加入主畫面，之後離線開啟 like app：'
+      +'<button class="btn" id="installBtn">加入主畫面</button></div>';
+    var btn=document.querySelector("#installBtn");
+    if(btn)btn.addEventListener("click",function(){
+      if(deferred){deferred.prompt();deferred=null;hint.innerHTML="";}
+    });
+  });
+  if(hint&&!standalone&&/iPhone|iPad|iPod/.test(navigator.userAgent)){
+    hint.innerHTML='<div class="note">iPhone：點 Safari 分享按鈕 →「加入主畫面」，'
+      +'之後可離線開啟 LiveLab 填表。</div>';
+  }
+  if("serviceWorker" in navigator
+      &&(location.protocol==="https:"||location.hostname==="localhost"
+        ||location.hostname==="127.0.0.1")){
+    navigator.serviceWorker.register("sw.js").catch(function(){/* 無 sw.js 時靜默，功能不受影響 */});
+  }
+})();
+/* 平行計時器顯示更新（實際經過時間以事件時間戳重算，鎖屏/背景後正確） */
+setInterval(function(){
+  if(!state)return;
+  document.querySelectorAll("[data-step]").forEach(function(card){
+    var disp=card.querySelector("[data-timer-display]");if(!disp)return;
+    var rs=stepRun(card.dataset.step);
+    if(!rs)return;
+    var te=llTimerElapsed(rs.timerEvents,Date.now());
+    disp.textContent=llFmtDuration(te.elapsedSec);
+  });
+},1000);
+</script></body></html>
