@@ -32,7 +32,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 .note{background:#eef6f1;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 .err{background:#fdecec;color:#7a1f1f;border-radius:10px;padding:10px;font-size:13px;margin:10px 0}
 </style></head><body>
-<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.7.7</p></header>
+<header><h1>SciLINEAR LiveLab</h1><p>行動實驗執行 · 離線填寫 · 理論值已由主系統定好，現場只填實際值 · v3.8.3</p></header>
 <main>
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
@@ -223,7 +223,12 @@ function llBuildProtocol(exp,opts){
     sample:llStr(exp.sample),treatment:llStr(exp.treatment),dose:llStr(exp.dose),
     purpose:llStr(exp.purpose),materials:llStr(exp.materials),
     stepsText:llStr(exp.steps),keyParams:llStr(exp.keyParams),
-    checklist:steps,createdAt:opts.createdAt||new Date().toISOString(),
+    checklist:steps,
+    accessories:(exp.accessories||[]).filter(function(a){
+      return a.value||a.required;}).map(function(a){
+      return {key:a.key,label:a.label,value:a.value,unit:a.unit||"",
+        required:!!a.required,source:a.source};}),
+    createdAt:opts.createdAt||new Date().toISOString(),
     createdBy:llStr(opts.createdBy),exporter:opts.exporter||null,
     /* R5：完整物件先組裝（含雜湊欄位佔位與簽署範圍）再雜湊、最後簽章 */
     signatureScope:LL_SIGN_SCOPE,contentHash:"",contentHashAlgo:""};
@@ -1181,12 +1186,12 @@ var LL_PROTOCOL_MAP={format:"F",packageType:"P",formatVersion:"V",
   experimentId:"e",experimentCode:"c",title:"t",templateKey:"k",
   sample:"s",treatment:"tr",dose:"d",purpose:"pu",materials:"m",
   stepsText:"st",keyParams:"kp",checklist:"cl",createdAt:"ca",
-  createdBy:"cb",exporter:"ex",signatureScope:"sc",contentHash:"ch",
+  createdBy:"cb",exporter:"ex",accessories:"ac",signatureScope:"sc",contentHash:"ch",
   contentHashAlgo:"ha",signature:"sg",qrLite:"ql",fullContentHash:"fh"};
 var LL_PROTOCOL_DEFAULTS={format:"DCWL",packageType:"protocol",
   experimentCode:"",templateKey:"",sample:"",treatment:"",dose:"",
   purpose:"",materials:"",stepsText:"",keyParams:"",createdBy:"",
-  exporter:null,contentHashAlgo:"SHA-256",qrLite:false,fullContentHash:""};
+  exporter:null,accessories:[],contentHashAlgo:"SHA-256",qrLite:false,fullContentHash:""};
 function llProtocolCompact(pkg){
   return llCompactObj(pkg,LL_PROTOCOL_MAP,LL_PROTOCOL_DEFAULTS,{
     packageId:{to:llUuidToCompact,from:llUuidFromCompact},
@@ -1498,6 +1503,14 @@ function render(){
     +(pkg.sample?"<br>樣本："+esc(pkg.sample):"")
     +(pkg.treatment?"<br>處理："+esc(pkg.treatment):"")
     +(pkg.dose?"<br>濃度/劑量："+esc(pkg.dose):"")+"</p>"
+    +((pkg.accessories||[]).length
+      ?'<div class="note"><b>基礎配件（理論值）</b><br>'
+        +pkg.accessories.map(function(a){
+          return esc(a.label)+"："
+            +(String(a.value||"").trim()
+              ?esc(a.value)+(a.unit?" "+esc(a.unit):"")
+              :(a.required?"⚠ 必備未填":"—"));}).join("<br>")
+        +"</div>":"")
     +'<div class="note">驗證：'+(state.checks||[]).map(function(c){
         return esc(c.label)+(c.ok===true?" ✓":c.ok===false?" ✗":" ⚠");}).join("；")+"</div>"
     +'<div class="field"><label>操作者姓名</label>'
