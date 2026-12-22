@@ -1,2 +1,8 @@
-# scilinear-livelab
-SciLINEAR LiveLab mobile execution form (blank template page; experiment data stays on device)
+# SciLINEAR LiveLab
+
+SciLINEAR 的行動實驗執行頁（空白表單發放點）。
+
+- 主系統以 QR 帶入任務資料：資料在網址 `#` 之後（fragment），不送到伺服器。
+- 填寫、計時、拍照與草稿都在手機瀏覽器本機完成；完成後匯出 `.run.dcwl` 回主系統對帳。
+- 本頁不載入任何外部資源。離線路徑（傳檔開啟 `livelab.html`）仍是正式路徑，本站只是便利入口。
+- QR 內容本身是明文，誰掃到誰看得到，請勿公開張貼含任務資料的 QR。
