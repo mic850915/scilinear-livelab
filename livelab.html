@@ -6,8 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="LiveLab">
-<link rel="manifest" href="manifest.json">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%20%22SciLINEAR%20LiveLab%22%2C%20%22short_name%22%3A%20%22LiveLab%22%2C%20%22display%22%3A%20%22standalone%22%2C%20%22start_url%22%3A%20%22.%22%2C%20%22scope%22%3A%20%22.%22%2C%20%22background_color%22%3A%20%22%23f4f8f5%22%2C%20%22theme_color%22%3A%20%22%232e927f%22%2C%20%22icons%22%3A%20%5B%7B%22src%22%3A%20%22data%3Aimage/svg%2Bxml%2C%253Csvg%2520xmlns%253D%2522http%253A//www.w3.org/2000/svg%2522%2520viewBox%253D%25220%25200%2520192%2520192%2522%253E%253Crect%2520width%253D%2522192%2522%2520height%253D%2522192%2522%2520rx%253D%252236%2522%2520fill%253D%2522%25232e927f%2522/%253E%253Ctext%2520x%253D%252296%2522%2520y%253D%2522122%2522%2520font-size%253D%252284%2522%2520text-anchor%253D%2522middle%2522%2520fill%253D%2522%2523fff%2522%2520font-family%253D%2522sans-serif%2522%253EL%253C/text%253E%253C/svg%253E%22%2C%20%22sizes%22%3A%20%22any%22%2C%20%22type%22%3A%20%22image/svg%2Bxml%22%7D%5D%7D">
 <title>SciLINEAR LiveLab — 行動實驗執行（離線）</title>
 <style>
 :root{--teal:#2e927f;--ink:#1d2b26;--ink2:#4a5a53;--line:#d8e2dc;--bg:#f4f8f5}
@@ -37,7 +36,7 @@ img.thumb{max-width:120px;border-radius:8px;margin:4px}
 <div class="card" id="importCard">
 <h2>匯入 protocol 任務</h2>
 <p class="sub">掃描主系統網址 QR 會自動匯入（資料在網址 # 之後，不經伺服器）；也可選擇 .protocol.dcwl，或複製 QR 內容貼上匯入（匯入同樣驗雜湊/簽章）。匯入後逐步填實際值、計時、拍照，完成後匯出 .run.dcwl 傳回主系統對帳。全程離線，草稿以 runId 分存在本機瀏覽器，新任務不會靜默覆蓋未匯出草稿。</p>
-<label class="btn">選擇 .protocol.dcwl<input type="file" id="protoFile" accept=".dcwl,.json,application/json,text/plain" hidden></label>
+<label class="btn">選擇 .protocol.dcwl<input type="file" id="protoFile" hidden></label>
 <button class="btn ghost" id="resumeBtn" hidden>繼續上次未完成任務</button>
 <div class="field"><label>貼上 QR 內容匯入</label>
 <textarea id="qrPaste" rows="4" placeholder="掃描主系統 QR 後複製內容，貼到這裡（SLL1 開頭）" style="word-break:break-all"></textarea></div>
